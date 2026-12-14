@@ -3,15 +3,17 @@ import {
   Viewer, UrlTemplateImageryProvider, Rectangle, Cartesian3, Color,
   Geometry, GeometryAttribute, GeometryAttributes, ComponentDatatype,
   Primitive, PerInstanceColorAppearance, BoundingSphere, GeometryInstance,
-  ColorGeometryInstanceAttribute, PrimitiveType, Model, Matrix4,
+  ColorGeometryInstanceAttribute, PrimitiveType,
   SingleTileImageryProvider
 } from 'cesium'
 import 'cesium/Build/Cesium/Widgets/widgets.css'
 import { fromArrayBuffer } from 'geotiff'
 import proj4 from 'proj4'
+import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
+import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 
 type Props = {
-  file: File | null
+  files: File[]
   onStatus: (message: string) => void
 }
 
@@ -160,9 +162,10 @@ async function addOrthomosaic(viewer: Viewer, file: File, onStatus: Props['onSta
   onStatus(`Orthomosaic loaded · ${width.toLocaleString()} × ${height.toLocaleString()} pixels · preview resampled to ${canvas.width} × ${canvas.height}.`)
 }
 
-export default function CesiumViewer({ file, onStatus }: Props) {
+export default function CesiumViewer({ files, onStatus }: Props) {
   const hostRef = useRef<HTMLDivElement>(null)
   const viewerRef = useRef<Viewer | null>(null)
+  const objectUrlsRef = useRef<string[]>([])
 
   useEffect(() => {
     if (!hostRef.current) return
@@ -193,12 +196,15 @@ export default function CesiumViewer({ file, onStatus }: Props) {
     return () => {
       viewer.destroy()
       viewerRef.current = null
+      objectUrlsRef.current.forEach((url) => URL.revokeObjectURL(url))
+      objectUrlsRef.current = []
     }
   }, [onStatus])
 
   useEffect(() => {
     const viewer = viewerRef.current
-    if (!viewer || !file) return
+    if (!viewer || files.length === 0) return
+    const file = files.find((item) => item.name.toLowerCase().endsWith('.obj')) || files[0]
     let cancelled = false
     const run = async () => {
       try {
@@ -214,9 +220,13 @@ export default function CesiumViewer({ file, onStatus }: Props) {
           else await addElevationGeoTiff(viewer, file, onStatus)
         } else if (name.endsWith('.glb') || name.endsWith('.gltf')) {
           const url = URL.createObjectURL(file)
-          const model = await Model.fromGltfAsync({ url, modelMatrix: Matrix4.IDENTITY, scale: 1 })
-          if (cancelled) { URL.revokeObjectURL(url); return }
-          viewer.scene.primitives.add(model)
+          objectUrlsRef.current.push(url)
+          if (cancelled) return
+          viewer.entities.add({
+            name: file.name,
+            position: Cartesian3.fromDegrees(101.9758, 4.2105, 0),
+            model: { uri: url, scale: 1 }
+          })
           viewer.camera.flyTo({ destination: Cartesian3.fromDegrees(101.9758, 4.2105, 1500), duration: 1.5 })
           onStatus(`3D model loaded: ${file.name}. For GLTF with external texture files, upload as GLB instead.`)
         } else if (name.endsWith('.json') && file.size < 5_000_000) {
@@ -227,7 +237,21 @@ export default function CesiumViewer({ file, onStatus }: Props) {
           }
           throw new Error('Untuk model 3D gunakan .glb atau .gltf. Untuk 3D Tiles, gunakan URL tileset yang dihoskan.')
         } else if (name.endsWith('.obj')) {
-          throw new Error('OBJ belum disokong terus oleh Cesium. Tukarkan model kepada GLB dahulu.')
+          onStatus(`Converting ${file.name} to GLB…`)
+          const object = new OBJLoader().parse(await file.text())
+          const exporter = new GLTFExporter()
+          const glb = await exporter.parseAsync(object, { binary: true, onlyVisible: true }) as ArrayBuffer
+          const convertedBlob = new Blob([glb], { type: 'model/gltf-binary' })
+          const convertedUrl = URL.createObjectURL(convertedBlob)
+          objectUrlsRef.current.push(convertedUrl)
+          if (cancelled) return
+          viewer.entities.add({
+            name: `${file.name.replace(/\.obj$/i, '')} (converted GLB)`,
+            position: Cartesian3.fromDegrees(101.9758, 4.2105, 0),
+            model: { uri: convertedUrl, scale: 1 }
+          })
+          viewer.camera.flyTo({ destination: Cartesian3.fromDegrees(101.9758, 4.2105, 1500), duration: 1.5 })
+          onStatus(`OBJ converted to GLB and loaded: ${file.name}. Geometry is converted in-browser; external MTL materials/textures are not currently applied.`)
         } else {
           throw new Error('Format 3D belum disokong. Gunakan .tif/.tiff atau .glb/.gltf. UTM EPSG:326xx/327xx, EPSG:3857 dan EPSG:4326 disokong untuk raster.')
         }
@@ -237,7 +261,7 @@ export default function CesiumViewer({ file, onStatus }: Props) {
     }
     void run()
     return () => { cancelled = true }
-  }, [file, onStatus])
+  }, [files, onStatus])
 
   return <div ref={hostRef} className="h-full w-full" />
 }

@@ -122,7 +122,7 @@ export default function App() {
   const [selectedLayer, setSelectedLayer] = useState('demo-flight')
   const [mobileMenu, setMobileMenu] = useState(false)
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d')
-  const [assetFile, setAssetFile] = useState<File | null>(null)
+  const [assetFiles, setAssetFiles] = useState<File[]>([])
   const assetInputRef = useRef<HTMLInputElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const active = layers.find(l => l.id === selectedLayer) || layers[0]
@@ -191,7 +191,7 @@ export default function App() {
       <div className="hidden md:flex items-center gap-2 text-xs text-slate-300"><span className="w-2 h-2 rounded-full bg-emerald-400"></span> Local workspace <span className="mx-2 text-slate-600">|</span> EPSG:4326</div>
       <button onClick={() => (viewMode === '3d' ? assetInputRef.current : inputRef.current)?.click()} className="flex items-center gap-2 bg-[#2f80b7] hover:bg-[#246b9a] px-3 py-2 rounded text-xs font-semibold"><Upload size={15}/> {viewMode === '3d' ? 'Add 3D asset' : 'Add data'}</button>
       <input ref={inputRef} type="file" accept=".zip,.geojson,.json" className="hidden" onChange={e => handleUpload(e.target.files?.[0])}/>
-      <input ref={assetInputRef} type="file" accept=".tif,.tiff,.glb,.gltf,.obj" className="hidden" onChange={e => setAssetFile(e.target.files?.[0] || null)}/>
+      <input ref={assetInputRef} type="file" accept=".tif,.tiff,.glb,.gltf,.obj,.mtl,.png,.jpg,.jpeg" multiple className="hidden" onChange={e => setAssetFiles(Array.from(e.target.files || []))}/>
     </header>
     <div className="flex flex-1 min-h-0 relative">
       <aside className={`${mobileMenu ? 'flex' : 'hidden'} lg:flex w-[270px] shrink-0 bg-white border-r border-slate-200 flex-col z-[900] absolute lg:relative inset-y-0 left-0 shadow-lg lg:shadow-none`}>
@@ -232,7 +232,7 @@ export default function App() {
             <div className="absolute top-3 left-3 z-[500] bg-white/95 border border-slate-200 shadow-sm rounded px-3 py-2 text-[10px] text-slate-600 flex items-center gap-2"><MapPin size={13} className="text-sky-700"/> OpenStreetMap <span className="text-slate-300">|</span> WGS 84</div>
             <div className="absolute bottom-4 left-3 z-[500] bg-white/95 border border-slate-200 shadow-sm rounded px-3 py-2 text-[10px] text-slate-600 flex items-center gap-2"><Ruler size={13}/> Draw line / polygon using map tools to measure</div>
             {target && <div className="absolute top-3 right-3 z-[500] bg-white rounded shadow px-3 py-2 text-[10px]">{target[0].toFixed(5)}, {target[1].toFixed(5)}</div>}
-          </> : <CesiumViewer file={assetFile} onStatus={setMessage}/>}
+          </> : <CesiumViewer files={assetFiles} onStatus={setMessage}/>}
           {viewMode === '3d' && <div className="absolute bottom-3 left-3 z-[500] max-w-[360px] bg-slate-950/80 text-white rounded px-3 py-2 text-[10px] leading-relaxed pointer-events-none"><b>3D Viewer · CesiumJS</b><br/>Supported: single-band elevation GeoTIFF, RGB orthomosaic GeoTIFF, GLB / GLTF model. Raster preview is sampled for browser performance.</div>}
         </div>
         <footer className="h-8 bg-white border-t border-slate-200 flex items-center justify-between px-3 text-[10px] text-slate-500"><span className="truncate">{message}</span><span className="hidden sm:block">EPSG:4326 · {totalFeatures} features</span></footer>
