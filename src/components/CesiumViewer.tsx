@@ -7,7 +7,7 @@ import {
   SingleTileImageryProvider
 } from 'cesium'
 import 'cesium/Build/Cesium/Widgets/widgets.css'
-import { fromFile } from 'geotiff'
+import { fromArrayBuffer } from 'geotiff'
 import proj4 from 'proj4'
 
 type Props = {
@@ -29,7 +29,7 @@ function projectToLonLat(x: number, y: number, epsg?: number): [number, number] 
 }
 
 async function addElevationGeoTiff(viewer: Viewer, file: File, onStatus: Props['onStatus']) {
-  const tiff = await fromFile(file)
+  const tiff = await fromArrayBuffer(await file.arrayBuffer())
   const image = await tiff.getImage()
   const width = image.getWidth()
   const height = image.getHeight()
@@ -80,14 +80,14 @@ async function addElevationGeoTiff(viewer: Viewer, file: File, onStatus: Props['
     const cart = Cartesian3.fromDegrees(positions[i], positions[i + 1], positions[i + 2])
     positionArray.push(cart.x, cart.y, cart.z)
   }
+  const geometryAttributes = new GeometryAttributes()
+  geometryAttributes.position = new GeometryAttribute({
+    componentDatatype: ComponentDatatype.DOUBLE,
+    componentsPerAttribute: 3,
+    values: new Float64Array(positionArray)
+  })
   const geometry = new Geometry({
-    attributes: new GeometryAttributes({
-      position: new GeometryAttribute({
-        componentDatatype: ComponentDatatype.DOUBLE,
-        componentsPerAttribute: 3,
-        values: new Float64Array(positionArray)
-      })
-    }),
+    attributes: geometryAttributes,
     indices: new Uint32Array(indices),
     primitiveType: PrimitiveType.TRIANGLES,
     boundingSphere: BoundingSphere.fromVertices(positionArray)
@@ -111,7 +111,7 @@ async function addElevationGeoTiff(viewer: Viewer, file: File, onStatus: Props['
 }
 
 async function addOrthomosaic(viewer: Viewer, file: File, onStatus: Props['onStatus']) {
-  const tiff = await fromFile(file)
+  const tiff = await fromArrayBuffer(await file.arrayBuffer())
   const image = await tiff.getImage()
   const width = image.getWidth()
   const height = image.getHeight()
@@ -153,9 +153,7 @@ async function addOrthomosaic(viewer: Viewer, file: File, onStatus: Props['onSta
   context.putImageData(output, 0, 0)
   const imageUrl = canvas.toDataURL('image/png')
   const provider = await SingleTileImageryProvider.fromUrl(imageUrl, {
-    rectangle: Rectangle.fromDegrees(west, south, east, north),
-    tileWidth: canvas.width,
-    tileHeight: canvas.height
+    rectangle: Rectangle.fromDegrees(west, south, east, north)
   })
   viewer.imageryLayers.addImageryProvider(provider)
   viewer.camera.flyTo({ destination: Rectangle.fromDegrees(west, south, east, north), duration: 1.5 })
@@ -179,14 +177,13 @@ export default function CesiumViewer({ file, onStatus }: Props) {
       fullscreenButton: true,
       infoBox: true,
       selectionIndicator: true,
-      terrainProvider: undefined,
-      imageryProvider: new UrlTemplateImageryProvider({
-        url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-        subdomains: ['a', 'b', 'c'],
-        credit: '© OpenStreetMap contributors',
-        maximumLevel: 19
-      })
     })
+    viewer.imageryLayers.addImageryProvider(new UrlTemplateImageryProvider({
+      url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+      subdomains: ['a', 'b', 'c'],
+      credit: '© OpenStreetMap contributors',
+      maximumLevel: 19
+    }))
     viewer.scene.globe.depthTestAgainstTerrain = false
     viewer.camera.setView({
       destination: Cartesian3.fromDegrees(101.9758, 4.2105, 900000)
@@ -209,7 +206,7 @@ export default function CesiumViewer({ file, onStatus }: Props) {
         const name = file.name.toLowerCase()
         if (name.endsWith('.tif') || name.endsWith('.tiff')) {
           // A multiband GeoTIFF is treated as an orthomosaic preview; single-band as elevation.
-          const tiff = await fromFile(file)
+          const tiff = await fromArrayBuffer(await file.arrayBuffer())
           const image = await tiff.getImage()
           const samples = image.getSamplesPerPixel()
           if (cancelled) return
@@ -220,7 +217,7 @@ export default function CesiumViewer({ file, onStatus }: Props) {
           const model = await Model.fromGltfAsync({ url, modelMatrix: Matrix4.IDENTITY, scale: 1 })
           if (cancelled) { URL.revokeObjectURL(url); return }
           viewer.scene.primitives.add(model)
-          await viewer.zoomTo(model)
+          viewer.camera.flyTo({ destination: Cartesian3.fromDegrees(101.9758, 4.2105, 1500), duration: 1.5 })
           onStatus(`3D model loaded: ${file.name}. For GLTF with external texture files, upload as GLB instead.`)
         } else if (name.endsWith('.json') && file.size < 5_000_000) {
           const text = await file.text()

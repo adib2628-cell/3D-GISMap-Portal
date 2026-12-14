@@ -121,6 +121,9 @@ export default function App() {
   const [message, setMessage] = useState('Ready · OpenStreetMap')
   const [selectedLayer, setSelectedLayer] = useState('demo-flight')
   const [mobileMenu, setMobileMenu] = useState(false)
+  const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d')
+  const [assetFile, setAssetFile] = useState<File | null>(null)
+  const assetInputRef = useRef<HTMLInputElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const active = layers.find(l => l.id === selectedLayer) || layers[0]
   const features = active?.data.features || []
