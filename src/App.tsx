@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { Map, Layers3, Table2, BarChart3, Upload, Search, Ruler, Eye, EyeOff, Trash2, MapPin, ChevronDown, Menu, Plane, FileUp, Globe2, Box } from 'lucide-react'
-import MapCanvas from './components/MapCanvas'\nimport CesiumViewer from './components/CesiumViewer'
+import MapCanvas from './components/MapCanvas'
+import CesiumViewer from './components/CesiumViewer'
 import type { GISLayer } from './types'
 import type { FeatureCollection } from 'geojson'
 import shp from 'shpjs'

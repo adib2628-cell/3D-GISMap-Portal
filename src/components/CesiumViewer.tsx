@@ -7,7 +7,8 @@ import {
   SingleTileImageryProvider
 } from 'cesium'
 import 'cesium/Build/Cesium/Widgets/widgets.css'
-import { fromFile } from 'geotiff'\nimport proj4 from 'proj4'
+import { fromFile } from 'geotiff'
+import proj4 from 'proj4'
 
 type Props = {
   file: File | null
