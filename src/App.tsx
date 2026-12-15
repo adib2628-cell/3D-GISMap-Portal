@@ -644,14 +644,14 @@ export default function App() {
             </div>
             <div>
               <div className="font-semibold text-[13px] tracking-wide leading-tight flex items-center gap-1.5">
-                <span>DroneOps</span>
-                <span className="text-sky-300">GIS Pro</span>
+                <span>Setcom</span>
+                <span className="text-sky-300">GIS Portal</span>
                 <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                   <Sparkles size={9} /> Native OBJ
                 </span>
               </div>
-              <div className="text-[9px] text-slate-400 tracking-[.14em] uppercase">
-                3D Scene & Layer Editor
+              <div className="text-[9px] text-slate-400 tracking-[.12em] uppercase">
+                2D/3D Mapping &amp; Mesh Editor
               </div>
             </div>
           </div>

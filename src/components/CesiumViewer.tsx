@@ -107,14 +107,6 @@ function parseObjStatsAndPositions(objText: string, mtlText?: string): {
       const b = Math.max(0, Math.min(255, Math.round(parseFloat(colorMatch[3]) * 255)))
       colorHex = `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`
     }
-    try {
-      const mtlLoader = new MTLLoader()
-      const materials = mtlLoader.parse(mtlText, '')
-      materials.preload()
-      loader.setMaterials(materials)
-    } catch {
-      // Ignore MTL parse warnings and keep OBJ geometry
-    }
   }
 
   const group = loader.parse(objText)
@@ -123,12 +115,15 @@ function parseObjStatsAndPositions(objText: string, mtlText?: string): {
   let vertexCount = 0
   let minY = Infinity
 
+  const MAX_RENDER_VERTICES = 120000
+
   group.traverse((child: any) => {
     if (child.isMesh && child.geometry?.attributes?.position) {
       const posAttr = child.geometry.attributes.position
       const count = posAttr.count || 0
       vertexCount += count
-      for (let i = 0; i < count; i++) {
+      const scanStep = Math.max(1, Math.floor(count / 5000))
+      for (let i = 0; i < count; i += scanStep) {
         const y = posAttr.getY(i)
         if (Number.isFinite(y) && y < minY) minY = y
       }
@@ -139,24 +134,42 @@ function parseObjStatsAndPositions(objText: string, mtlText?: string): {
 
   group.traverse((child: any) => {
     if (child.isMesh && child.geometry?.attributes?.position) {
+      const currentTotalVerts = localPositions.length / 3
+      if (currentTotalVerts >= MAX_RENDER_VERTICES) return
+
       const posAttr = child.geometry.attributes.position
       const idxAttr = child.geometry.index
-      const baseVertexOffset = localPositions.length / 3
+      const rawCount = posAttr.count || 0
+      if (rawCount < 3) return
 
-      for (let i = 0; i < posAttr.count; i++) {
-        const vx = posAttr.getX(i)
-        const vy = posAttr.getY(i) - baseY
-        const vz = posAttr.getZ(i)
-        localPositions.push(vx, -vz, vy)
+      const remainingVerts = Math.max(3, MAX_RENDER_VERTICES - currentTotalVerts)
+      const stride = Math.max(1, Math.ceil(rawCount / remainingVerts))
+      const baseVertexOffset = localPositions.length / 3
+      const addedCount = Math.ceil(rawCount / stride)
+
+      for (let i = 0; i < rawCount; i += stride) {
+        const vx = Number(posAttr.getX(i))
+        const vy = Number(posAttr.getY(i)) - baseY
+        const vz = Number(posAttr.getZ(i))
+        if (!Number.isFinite(vx) || !Number.isFinite(vy) || !Number.isFinite(vz)) {
+          localPositions.push(0, 0, 0)
+        } else {
+          localPositions.push(vx, -vz, vy)
+        }
       }
 
-      if (idxAttr) {
-        for (let i = 0; i < idxAttr.count; i++) {
-          indices.push(baseVertexOffset + idxAttr.getX(i))
+      if (idxAttr && idxAttr.count >= 3) {
+        for (let i = 0; i + 2 < idxAttr.count; i += 3) {
+          const i0 = Math.floor(Number(idxAttr.getX(i)) / stride)
+          const i1 = Math.floor(Number(idxAttr.getX(i + 1)) / stride)
+          const i2 = Math.floor(Number(idxAttr.getX(i + 2)) / stride)
+          if (i0 < addedCount && i1 < addedCount && i2 < addedCount && i0 !== i1 && i1 !== i2 && i0 !== i2) {
+            indices.push(baseVertexOffset + i0, baseVertexOffset + i1, baseVertexOffset + i2)
+          }
         }
       } else {
-        for (let i = 0; i < posAttr.count; i++) {
-          indices.push(baseVertexOffset + i)
+        for (let i = 0; i + 2 < addedCount; i += 3) {
+          indices.push(baseVertexOffset + i, baseVertexOffset + i + 1, baseVertexOffset + i + 2)
         }
       }
     }
@@ -811,43 +824,47 @@ export default function CesiumViewer({
       const modelMatrix = Matrix4.multiply(enuMatrix, localTransform, new Matrix4())
 
       if (m.format === 'OBJ' && m.objText) {
-        const cacheKey = `${m.id}:${m.objText.length}:${m.mtlText?.length ?? 0}`
-        let parsed = parsedObjCacheRef.current.get(cacheKey)
-        if (!parsed) {
-          parsed = parseObjStatsAndPositions(m.objText, m.mtlText)
-          parsedObjCacheRef.current.set(cacheKey, parsed)
-        }
-        if (parsed.localPositions.length >= 9 && parsed.indices.length >= 3) {
-          const isSel = selectedModelId === m.id
-          const objAttrs = new GeometryAttributes()
-          objAttrs.position = new GeometryAttribute({
-            componentDatatype: ComponentDatatype.DOUBLE,
-            componentsPerAttribute: 3,
-            values: new Float64Array(parsed.localPositions)
-          })
-          const geom = new Geometry({
-            attributes: objAttrs,
-            indices: new Uint32Array(parsed.indices),
-            primitiveType: PrimitiveType.TRIANGLES,
-            boundingSphere: BoundingSphere.fromVertices(parsed.localPositions)
-          })
+        try {
+          const cacheKey = `${m.id}:${m.objText.length}:${m.mtlText?.length ?? 0}`
+          let parsed = parsedObjCacheRef.current.get(cacheKey)
+          if (!parsed) {
+            parsed = parseObjStatsAndPositions(m.objText, m.mtlText)
+            parsedObjCacheRef.current.set(cacheKey, parsed)
+          }
+          if (parsed.localPositions.length >= 9 && parsed.indices.length >= 3) {
+            const isSel = selectedModelId === m.id
+            const objAttrs = new GeometryAttributes()
+            objAttrs.position = new GeometryAttribute({
+              componentDatatype: ComponentDatatype.DOUBLE,
+              componentsPerAttribute: 3,
+              values: new Float64Array(parsed.localPositions)
+            })
+            const geom = new Geometry({
+              attributes: objAttrs,
+              indices: new Uint32Array(parsed.indices),
+              primitiveType: PrimitiveType.TRIANGLES,
+              boundingSphere: BoundingSphere.fromVertices(parsed.localPositions)
+            })
 
-          const prim = new Primitive({
-            geometryInstances: new GeometryInstance({
-              geometry: geom,
-              modelMatrix,
-              attributes: {
-                color: ColorGeometryInstanceAttribute.fromColor(
-                  Color.fromCssColorString(isSel ? '#f59e0b' : parsed.colorHex).withAlpha(0.9)
-                )
-              }
-            }),
-            appearance: new PerInstanceColorAppearance({ flat: true, translucent: true }),
-            asynchronous: performanceMode === 'performance'
-          })
-          ;(prim as any)._modelMeta = { modelId: m.id }
-          viewer.scene.primitives.add(prim)
-          objPrimitivesRef.current.set(m.id, prim)
+            const prim = new Primitive({
+              geometryInstances: new GeometryInstance({
+                geometry: geom,
+                modelMatrix,
+                attributes: {
+                  color: ColorGeometryInstanceAttribute.fromColor(
+                    Color.fromCssColorString(isSel ? '#f59e0b' : parsed.colorHex).withAlpha(0.9)
+                  )
+                }
+              }),
+              appearance: new PerInstanceColorAppearance({ flat: true, translucent: true }),
+              asynchronous: true
+            })
+            ;(prim as any)._modelMeta = { modelId: m.id }
+            viewer.scene.primitives.add(prim)
+            objPrimitivesRef.current.set(m.id, prim)
+          }
+        } catch {
+          // Fallback to anchor marker if OBJ mesh exceeds WebGL buffer limits
         }
       }
 
@@ -932,6 +949,7 @@ export default function CesiumViewer({
             })
             totalVertices += stats.vertexCount
             lastId = id
+            await new Promise(resolve => setTimeout(resolve, 25))
           }
 
           if (lastId && !cancelled) {
