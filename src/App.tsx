@@ -4,7 +4,7 @@ import {
   Trash2, MapPin, ChevronDown, Menu, Plane, FileUp, Globe2, Box,
   MousePointer, Move, Maximize2, RotateCw, ArrowUpFromLine, PlusCircle,
   Sliders, Undo2, Redo2, Columns2, Compass, Lock, Unlock, Download,
-  FolderPlus, CheckCircle2, X, Sparkles, Navigation
+  FolderPlus, CheckCircle2, X, Sparkles, Navigation, LocateFixed
 } from 'lucide-react'
 import MapCanvas from './components/MapCanvas'
 import CesiumViewer from './components/CesiumViewer'
@@ -484,6 +484,57 @@ export default function App() {
     }
   }, [activeTool, draftCoords, handleCreateFeature])
 
+  const zoomToLayer = useCallback(
+    (layer: GISLayer) => {
+      setSelectedLayer(layer.id)
+      const coords: [number, number][] = []
+      for (const feat of layer.data.features || []) {
+        const g = feat.geometry
+        if (!g) continue
+        if (g.type === 'Point' && Array.isArray(g.coordinates)) {
+          coords.push([Number(g.coordinates[0]), Number(g.coordinates[1])])
+        } else if (g.type === 'LineString' && Array.isArray(g.coordinates)) {
+          for (const pt of g.coordinates) coords.push([Number(pt[0]), Number(pt[1])])
+        } else if (g.type === 'Polygon' && Array.isArray(g.coordinates?.[0])) {
+          for (const pt of g.coordinates[0]) coords.push([Number(pt[0]), Number(pt[1])])
+        }
+      }
+
+      if (coords.length > 0) {
+        let minLon = Infinity, minLat = Infinity, maxLon = -Infinity, maxLat = -Infinity
+        for (const [lon, lat] of coords) {
+          if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue
+          if (lon < minLon) minLon = lon
+          if (lat < minLat) minLat = lat
+          if (lon > maxLon) maxLon = lon
+          if (lat > maxLat) maxLat = lat
+        }
+        const cLon = Number(((minLon + maxLon) / 2).toFixed(6))
+        const cLat = Number(((minLat + maxLat) / 2).toFixed(6))
+        const spanDeg = Math.max(maxLon - minLon, maxLat - minLat)
+        const spanMetres = spanDeg * 111320
+        const alt = Math.max(250, Math.min(8000, Math.round(spanMetres * 1.8 + 250)))
+        setTarget([cLat, cLon])
+        setFocusTarget({ lon: cLon, lat: cLat, alt, seq: Date.now() })
+        setMessage(`Zoomed to layer: ${layer.name} (${layer.data.features.length} features)`)
+        return
+      }
+
+      const matchingOrtho = orthoOverlays.find(o => o.name === layer.name)
+      if (matchingOrtho) {
+        const cLon = Number(((matchingOrtho.west + matchingOrtho.east) / 2).toFixed(6))
+        const cLat = Number(((matchingOrtho.south + matchingOrtho.north) / 2).toFixed(6))
+        setTarget([cLat, cLon])
+        setFocusTarget({ lon: cLon, lat: cLat, alt: 1200, seq: Date.now() })
+        setMessage(`Zoomed to orthomosaic layer: ${layer.name}`)
+        return
+      }
+
+      setMessage(`Layer "${layer.name}" has no spatial extent to zoom to yet`)
+    },
+    [orthoOverlays]
+  )
+
   const addNewLayer = useCallback(() => {
     const idx = layers.length + 1
     const newLayer: GISLayer = {
@@ -948,6 +999,14 @@ export default function App() {
                         }}
                       >
                         {layer.name}
+                      </button>
+                      <button
+                        type="button"
+                        title="Zoom to layer"
+                        onClick={() => zoomToLayer(layer)}
+                        className="text-sky-700 hover:text-sky-900 p-0.5"
+                      >
+                        <LocateFixed size={12} />
                       </button>
                       <button
                         title={layer.locked ? 'Unlock layer' : 'Lock layer'}
@@ -1840,6 +1899,13 @@ export default function App() {
 
             {rightTab === 'symbology' && active && (
               <div className="p-3 space-y-3 text-xs">
+                <button
+                  type="button"
+                  onClick={() => zoomToLayer(active)}
+                  className="w-full py-1.5 px-2.5 rounded bg-sky-700 hover:bg-sky-600 text-white text-[11px] font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <LocateFixed size={13} /> Zoom to Layer
+                </button>
                 <div className="p-2.5 rounded bg-white border border-slate-200 space-y-2">
                   <label className="block text-[10px] font-bold uppercase text-slate-500">Layer Name</label>
                   <input

@@ -144,39 +144,60 @@ export default function Gizmo3D({
 
       const tool = activeToolRef.current
       const primaryDelta = Math.abs(dx) > Math.abs(dy) ? dx : -dy
+      const camHeight = Math.max(25, viewer.camera.positionCartographic?.height || 500)
+      // Scale movement sensitivity proportionally to camera altitude so XYZ drag stays accurate at any zoom
+      const metresPerPx = Math.max(0.15, camHeight * 0.0022)
+      const eastM = dx * metresPerPx
+      const northM = -dy * metresPerPx
 
       if (d.targetType === 'feature' && d.layerId !== undefined && d.featureIndex !== undefined) {
+        const lyr = layers.find(item => item.id === d.layerId)
+        const center = lyr ? getFeatureCenter(lyr, d.featureIndex) : null
+        const latRef = center?.lat ?? 3.138
+        const dLonFromM = eastM / (111320 * Math.max(0.2, Math.cos(CesiumMath.toRadians(latRef))))
+        const dLatFromM = northM / 111320
+
         if (tool === 'extrude' || d.axis === 'z') {
-          onTransformFeatureRef.current(d.layerId, d.featureIndex, { dExtrude: -dy * 1.6 })
+          onTransformFeatureRef.current(d.layerId, d.featureIndex, { dExtrude: -dy * Math.max(0.5, metresPerPx * 0.4) })
         } else if (tool === 'scale' || d.axis === 'uniform') {
-          onTransformFeatureRef.current(d.layerId, d.featureIndex, { dScale: primaryDelta * 0.005 })
+          onTransformFeatureRef.current(d.layerId, d.featureIndex, { dScale: primaryDelta * 0.004 })
         } else if (tool === 'rotate') {
-          onTransformFeatureRef.current(d.layerId, d.featureIndex, { dRotate: dx * 1.0 })
+          onTransformFeatureRef.current(d.layerId, d.featureIndex, { dRotate: dx * 0.8 })
         } else {
-          // Move along X (Lon) or Y (Lat)
           if (d.axis === 'x') {
-            onTransformFeatureRef.current(d.layerId, d.featureIndex, { dLon: dx * 0.00003 })
+            onTransformFeatureRef.current(d.layerId, d.featureIndex, { dLon: dLonFromM })
           } else if (d.axis === 'y') {
-            onTransformFeatureRef.current(d.layerId, d.featureIndex, { dLat: -dy * 0.00003 })
+            onTransformFeatureRef.current(d.layerId, d.featureIndex, { dLat: dLatFromM })
           } else {
-            onTransformFeatureRef.current(d.layerId, d.featureIndex, {
-              dLon: dx * 0.000025,
-              dLat: -dy * 0.000025
-            })
+            onTransformFeatureRef.current(d.layerId, d.featureIndex, { dLon: dLonFromM, dLat: dLatFromM })
           }
         }
       } else if (d.targetType === 'model' && d.modelId) {
+        const mdl = models3D.find(item => item.id === d.modelId)
+        const latRef = mdl?.lat ?? 3.138
+        const dLonFromM = eastM / (111320 * Math.max(0.2, Math.cos(CesiumMath.toRadians(latRef))))
+        const dLatFromM = northM / 111320
+
         if (tool === 'extrude' || d.axis === 'z') {
-          onUpdate3DModelRef.current(d.modelId, { height: -dy * 1.5 })
+          onUpdate3DModelRef.current(d.modelId, { height: -dy * Math.max(0.5, metresPerPx * 0.45) })
         } else if (tool === 'scale' || d.axis === 'uniform') {
-          onUpdate3DModelRef.current(d.modelId, { scale: primaryDelta * 0.01 })
+          onUpdate3DModelRef.current(d.modelId, { scale: primaryDelta * 0.006 })
         } else if (tool === 'rotate') {
-          onUpdate3DModelRef.current(d.modelId, { headingDeg: dx * 1.2 })
+          onUpdate3DModelRef.current(d.modelId, { headingDeg: dx * 0.9 })
         } else {
           if (d.axis === 'x') {
-            onUpdate3DModelRef.current(d.modelId, { lon: dx * 0.00003 })
+            onUpdate3DModelRef.current(d.modelId, {
+              lon: Number(((mdl?.lon ?? 101.505) + dLonFromM).toFixed(7))
+            })
           } else if (d.axis === 'y') {
-            onUpdate3DModelRef.current(d.modelId, { lat: -dy * 0.00003 })
+            onUpdate3DModelRef.current(d.modelId, {
+              lat: Number(((mdl?.lat ?? 3.138) + dLatFromM).toFixed(7))
+            })
+          } else {
+            onUpdate3DModelRef.current(d.modelId, {
+              lon: Number(((mdl?.lon ?? 101.505) + dLonFromM).toFixed(7)),
+              lat: Number(((mdl?.lat ?? 3.138) + dLatFromM).toFixed(7))
+            })
           }
         }
       }
@@ -242,8 +263,9 @@ export default function Gizmo3D({
 
     if (!anchor || !metaBase) return
 
-    const armDeg = 0.0022
-    const zHeight = 85
+    const camAlt = viewer?.camera.positionCartographic?.height || 500
+    const armDeg = Math.max(0.0004, Math.min(0.006, camAlt * 0.0000028))
+    const zHeight = Math.max(20, Math.min(220, camAlt * 0.12))
 
     const originPos = Cartesian3.fromDegrees(anchor.lon, anchor.lat, anchor.alt)
     const xEndPos = Cartesian3.fromDegrees(anchor.lon + armDeg, anchor.lat, anchor.alt)

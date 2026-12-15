@@ -655,12 +655,23 @@ export default function CesiumViewer({
           })
         }
       } else if (drag.targetType === 'model' && drag.modelId) {
-        if (tool === 'extrude') {
-          onUpdate3DModelRef.current(drag.modelId, { height: -dy * 1.5 })
+        const camH = Math.max(25, viewer.camera.positionCartographic?.height || 500)
+        const mPerPx = Math.max(0.15, camH * 0.0022)
+        if (tool === 'move') {
+          const curM = models3D.find(item => item.id === drag.modelId)
+          const latR = curM?.lat ?? 3.138
+          const dLonM = (dx * mPerPx) / (111320 * Math.max(0.2, Math.cos(CesiumMath.toRadians(latR))))
+          const dLatM = (-dy * mPerPx) / 111320
+          onUpdate3DModelRef.current(drag.modelId, {
+            lon: Number(((curM?.lon ?? 101.505) + dLonM).toFixed(7)),
+            lat: Number(((curM?.lat ?? 3.138) + dLatM).toFixed(7))
+          })
+        } else if (tool === 'extrude') {
+          onUpdate3DModelRef.current(drag.modelId, { height: -dy * Math.max(0.5, mPerPx * 0.45) })
         } else if (tool === 'scale') {
-          onUpdate3DModelRef.current(drag.modelId, { scale: (dx - dy) * 0.01 })
+          onUpdate3DModelRef.current(drag.modelId, { scale: (dx - dy) * 0.006 })
         } else if (tool === 'rotate') {
-          onUpdate3DModelRef.current(drag.modelId, { headingDeg: dx * 1.2 })
+          onUpdate3DModelRef.current(drag.modelId, { headingDeg: dx * 0.9 })
         }
       }
     }
@@ -979,19 +990,6 @@ export default function CesiumViewer({
           let lastId: string | null = null
           let firstLon = 101.505
           let firstLat = 3.138
-          const imgFiles = files.filter((item) => {
-            const n = item.name.toLowerCase()
-            return (
-              /\.(png|jpg|jpeg|webp)$/i.test(n) ||
-              (!n.endsWith('.obj') &&
-                !n.endsWith('.mtl') &&
-                !n.endsWith('.tif') &&
-                !n.endsWith('.tiff') &&
-                !n.endsWith('.json') &&
-                item.type.startsWith('image/')) ||
-              (!n.includes('.') && n.length > 0)
-            )
-          })
 
           for (let i = 0; i < objFiles.length; i++) {
             if (cancelled) return
@@ -1004,6 +1002,9 @@ export default function CesiumViewer({
             onStatus(`Loading OBJ (${i + 1}/${objFiles.length}): ${objFile.name}…`)
             const objText = await objFile.text()
             const mtlText = matchedMtl ? await matchedMtl.text() : undefined
+            const imgFiles = files.filter((item) =>
+              /\.(png|jpg|jpeg|webp)$/i.test(item.name)
+            )
             let texHex: string | undefined
             if (mtlText && imgFiles.length > 0) {
               const mapMatch = mtlText.match(/map_Kd\s+(.+)/i)
