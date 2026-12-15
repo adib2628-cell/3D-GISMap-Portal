@@ -90,22 +90,96 @@ function projectToLonLat(x: number, y: number, epsg?: number): [number, number] 
   return [x, y]
 }
 
-function parseObjStatsAndPositions(objText: string, mtlText?: string): {
+function extractVertexColorHexFromObj(objText: string): string | null {
+  const lines = objText.split(/\r?\n/)
+  let rSum = 0
+  let gSum = 0
+  let bSum = 0
+  let count = 0
+  for (let i = 0; i < lines.length && count < 2000; i++) {
+    const line = lines[i].trim()
+    if (!line.startsWith('v ')) continue
+    const parts = line.split(/\s+/)
+    if (parts.length >= 7) {
+      const r = Number(parts[4])
+      const g = Number(parts[5])
+      const b = Number(parts[6])
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        const scale = r <= 1 && g <= 1 && b <= 1 ? 255 : 1
+        rSum += Math.max(0, Math.min(255, r * scale))
+        gSum += Math.max(0, Math.min(255, g * scale))
+        bSum += Math.max(0, Math.min(255, b * scale))
+        count++
+      }
+    }
+  }
+  if (count === 0) return null
+  const rAvg = Math.round(rSum / count)
+  const gAvg = Math.round(gSum / count)
+  const bAvg = Math.round(bSum / count)
+  return `#${rAvg.toString(16).padStart(2, '0')}${gAvg.toString(16).padStart(2, '0')}${bAvg.toString(16).padStart(2, '0')}`
+}
+
+async function sampleTextureAverageColorHex(imageFile: File): Promise<string | null> {
+  try {
+    const url = URL.createObjectURL(imageFile)
+    const img = new Image()
+    img.src = url
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve()
+      img.onerror = () => reject(new Error('Image load failed'))
+    })
+    const canvas = document.createElement('canvas')
+    canvas.width = 16
+    canvas.height = 16
+    const ctx = canvas.getContext('2d')
+    if (!ctx) {
+      URL.revokeObjectURL(url)
+      return null
+    }
+    ctx.drawImage(img, 0, 0, 16, 16)
+    const data = ctx.getImageData(0, 0, 16, 16).data
+    URL.revokeObjectURL(url)
+    let rSum = 0
+    let gSum = 0
+    let bSum = 0
+    let px = 0
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] < 20) continue
+      rSum += data[i]
+      gSum += data[i + 1]
+      bSum += data[i + 2]
+      px++
+    }
+    if (px === 0) return null
+    const r = Math.round(rSum / px)
+    const g = Math.round(gSum / px)
+    const b = Math.round(bSum / px)
+    return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`
+  } catch {
+    return null
+  }
+}
+
+function parseObjStatsAndPositions(objText: string, mtlText?: string, textureHexOverride?: string): {
   vertexCount: number
   localPositions: number[]
   indices: number[]
   colorHex: string
 } {
   const loader = new OBJLoader()
-  let colorHex = '#38bdf8'
+  let colorHex = textureHexOverride || extractVertexColorHexFromObj(objText) || '#94a3b8'
 
-  if (mtlText) {
+  if (!textureHexOverride && mtlText) {
     const colorMatch = mtlText.match(/Kd\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)/i)
     if (colorMatch) {
       const r = Math.max(0, Math.min(255, Math.round(parseFloat(colorMatch[1]) * 255)))
       const g = Math.max(0, Math.min(255, Math.round(parseFloat(colorMatch[2]) * 255)))
       const b = Math.max(0, Math.min(255, Math.round(parseFloat(colorMatch[3]) * 255)))
-      colorHex = `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`
+      const kdHex = `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`
+      if (kdHex !== '#000000' || !extractVertexColorHexFromObj(objText)) {
+        colorHex = kdHex
+      }
     }
   }
 
@@ -115,7 +189,7 @@ function parseObjStatsAndPositions(objText: string, mtlText?: string): {
   let vertexCount = 0
   let minY = Infinity
 
-  const MAX_RENDER_VERTICES = 120000
+  const MAX_RENDER_VERTICES = 60000
 
   group.traverse((child: any) => {
     if (child.isMesh && child.geometry?.attributes?.position) {
@@ -383,6 +457,7 @@ export default function CesiumViewer({
   const modelDataSourceRef = useRef<CustomDataSource | null>(null)
   const streetMarkerDsRef = useRef<CustomDataSource | null>(null)
   const objPrimitivesRef = useRef<Map<string, Primitive>>(new Map())
+  const textureHexMapRef = useRef<Map<string, string>>(new Map())
   const parsedObjCacheRef = useRef<
     Map<string, { vertexCount: number; localPositions: number[]; indices: number[]; colorHex: string }>
   >(new Map())
@@ -916,7 +991,26 @@ export default function CesiumViewer({
             onStatus(`Loading OBJ (${i + 1}/${objFiles.length}): ${objFile.name}…`)
             const objText = await objFile.text()
             const mtlText = matchedMtl ? await matchedMtl.text() : undefined
-            const stats = parseObjStatsAndPositions(objText, mtlText)
+            const imgFiles = files.filter((item) => {
+              const n = item.name.toLowerCase()
+              return (
+                /\.(png|jpg|jpeg|webp)$/i.test(n) ||
+                (!n.endsWith('.obj') && !n.endsWith('.mtl') && !n.endsWith('.tif') && !n.endsWith('.tiff') && !n.endsWith('.json') && item.type.startsWith('image/')) ||
+                (!n.includes('.') && n.length > 0)
+              )
+            })
+            let texHex: string | undefined
+            if (mtlText && imgFiles.length > 0) {
+              const mapMatch = mtlText.match(/map_Kd\s+(.+)/i)
+              const refTexName = mapMatch ? mapMatch[1].trim().split(/[/\\]/).pop()?.toLowerCase() : undefined
+              const matchedImg =
+                (refTexName ? imgFiles.find((im) => im.name.toLowerCase() === refTexName) : undefined) ||
+                imgFiles[i % imgFiles.length]
+              if (matchedImg) {
+                texHex = (await sampleTextureAverageColorHex(matchedImg)) || undefined
+              }
+            }
+            const stats = parseObjStatsAndPositions(objText, mtlText, texHex)
             if (cancelled) return
 
             const cols = Math.max(1, Math.ceil(Math.sqrt(objFiles.length)))
@@ -959,8 +1053,13 @@ export default function CesiumViewer({
               destination: Cartesian3.fromDegrees(firstLon, firstLat, viewAlt),
               duration: 1.0
             })
+            const hasMapKd = models3D.some((x) => x.mtlText && /map_Kd/i.test(x.mtlText))
             onStatus(
-              `Loaded ${objFiles.length} native OBJ file(s) (${totalVertices.toLocaleString()} vertices) · Format OBJ dikekalkan`
+              `Loaded ${objFiles.length} OBJ (${totalVertices.toLocaleString()} vtx)${
+                hasMapKd && imgFiles.length === 0
+                  ? ' · DJI Terra OBJ guna tekstur imej luar (.jpg/.png) & .mtl; pilih sekali imej tekstur jika mahu warna foto'
+                  : ''
+              }`
             )
           }
           return

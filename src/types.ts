@@ -58,6 +58,7 @@ export type Placed3DModel = {
   format: 'OBJ' | 'GLB' | 'GLTF'
   objText?: string
   mtlText?: string
+  textureFiles?: File[]
   modelUrl?: string
   lon: number
   lat: number
