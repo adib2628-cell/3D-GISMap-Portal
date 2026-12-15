@@ -37,6 +37,8 @@ import type {
   EditorTool,
   FeatureSelection,
   GISLayer,
+  OrthoOverlay,
+  PerformanceMode,
   Placed3DModel,
   ScenePreset,
   StreetViewState
@@ -54,9 +56,11 @@ type Props = {
   selectedModelId: string | null
   onSelectModel: (id: string | null) => void
   onAdd3DModel: (model: Placed3DModel) => void
+  onAddOrthoOverlay?: (overlay: OrthoOverlay) => void
   onUpdate3DModel: (id: string, patch: Partial<Placed3DModel>) => void
   activeTool: EditorTool
   scenePreset: ScenePreset
+  performanceMode?: PerformanceMode
   basemapEnabled: boolean
   basemapStyle: BasemapStyle
   streetView: StreetViewState
@@ -263,7 +267,12 @@ async function addElevationGeoTiff(viewer: Viewer, file: File, onStatus: Props['
   )
 }
 
-async function addOrthomosaic(viewer: Viewer, file: File, onStatus: Props['onStatus']) {
+async function addOrthomosaic(
+  viewer: Viewer,
+  file: File,
+  onStatus: Props['onStatus'],
+  onAddOrthoOverlay?: (overlay: OrthoOverlay) => void
+) {
   const tiff = await fromArrayBuffer(await file.arrayBuffer())
   const image = await tiff.getImage()
   const width = image.getWidth()
@@ -314,6 +323,18 @@ async function addOrthomosaic(viewer: Viewer, file: File, onStatus: Props['onSta
     rectangle: Rectangle.fromDegrees(west, south, east, north)
   })
   viewer.imageryLayers.addImageryProvider(provider)
+  if (onAddOrthoOverlay) {
+    onAddOrthoOverlay({
+      id: `ortho-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: file.name,
+      imageUrl,
+      west,
+      south,
+      east,
+      north,
+      visible: true
+    })
+  }
   viewer.camera.flyTo({ destination: Rectangle.fromDegrees(west, south, east, north), duration: 1.2 })
   onStatus(`Orthomosaic loaded · ${width.toLocaleString()} × ${height.toLocaleString()} px`)
 }
@@ -337,6 +358,8 @@ export default function CesiumViewer({
   onTransformFeature,
   onCreateFeatureAt,
   focusTarget,
+  performanceMode = 'balanced',
+  onAddOrthoOverlay,
   onStatus
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null)
@@ -347,6 +370,9 @@ export default function CesiumViewer({
   const modelDataSourceRef = useRef<CustomDataSource | null>(null)
   const streetMarkerDsRef = useRef<CustomDataSource | null>(null)
   const objPrimitivesRef = useRef<Map<string, Primitive>>(new Map())
+  const parsedObjCacheRef = useRef<
+    Map<string, { vertexCount: number; localPositions: number[]; indices: number[]; colorHex: string }>
+  >(new Map())
   const objectUrlsRef = useRef<string[]>([])
   const gizmoDraggingRef = useRef(false)
 
@@ -653,6 +679,23 @@ export default function CesiumViewer({
     })
   }, [focusTarget])
 
+  // Apply 3D performance tuning so heavy 3D layers run smoother
+  useEffect(() => {
+    const viewer = viewerRef.current
+    if (!viewer || viewer.isDestroyed()) return
+    if (performanceMode === 'performance') {
+      viewer.resolutionScale = Math.min(window.devicePixelRatio || 1, 0.75)
+      viewer.scene.fxaa = false
+      viewer.scene.fog.enabled = false
+      viewer.scene.skyAtmosphere.show = false
+    } else {
+      viewer.resolutionScale = Math.min(window.devicePixelRatio || 1, 1.0)
+      viewer.scene.fxaa = true
+      viewer.scene.fog.enabled = true
+      viewer.scene.skyAtmosphere.show = true
+    }
+  }, [performanceMode])
+
   useEffect(() => {
     const viewer = viewerRef.current
     if (!viewer) return
@@ -770,7 +813,12 @@ export default function CesiumViewer({
       const modelMatrix = Matrix4.multiply(enuMatrix, localTransform, new Matrix4())
 
       if (m.format === 'OBJ' && m.objText) {
-        const parsed = parseObjStatsAndPositions(m.objText, m.mtlText)
+        const cacheKey = `${m.id}:${m.objText.length}:${m.mtlText?.length ?? 0}`
+        let parsed = parsedObjCacheRef.current.get(cacheKey)
+        if (!parsed) {
+          parsed = parseObjStatsAndPositions(m.objText, m.mtlText)
+          parsedObjCacheRef.current.set(cacheKey, parsed)
+        }
         if (parsed.localPositions.length >= 9 && parsed.indices.length >= 3) {
           const isSel = selectedModelId === m.id
           const objAttrs = new GeometryAttributes()
@@ -797,7 +845,7 @@ export default function CesiumViewer({
               }
             }),
             appearance: new PerInstanceColorAppearance({ flat: true, translucent: true }),
-            asynchronous: false
+            asynchronous: performanceMode === 'performance'
           })
           ;(prim as any)._modelMeta = { modelId: m.id }
           viewer.scene.primitives.add(prim)
@@ -805,19 +853,21 @@ export default function CesiumViewer({
         }
       }
 
-      const anchorEnt = ds.entities.add({
-        name: m.name,
-        position: originCart,
-        point: {
-          pixelSize: selectedModelId === m.id ? 14 : 10,
-          color: selectedModelId === m.id ? Color.fromCssColorString('#f59e0b') : Color.fromCssColorString('#38bdf8'),
-          outlineColor: Color.WHITE,
-          outlineWidth: 2
-        }
-      })
-      ;(anchorEnt as any)._modelMeta = { modelId: m.id }
+      if (performanceMode !== 'performance') {
+        const anchorEnt = ds.entities.add({
+          name: m.name,
+          position: originCart,
+          point: {
+            pixelSize: selectedModelId === m.id ? 14 : 10,
+            color: selectedModelId === m.id ? Color.fromCssColorString('#f59e0b') : Color.fromCssColorString('#38bdf8'),
+            outlineColor: Color.WHITE,
+            outlineWidth: 2
+          }
+        })
+        ;(anchorEnt as any)._modelMeta = { modelId: m.id }
+      }
     })
-  }, [models3D, selectedModelId])
+  }, [models3D, selectedModelId, performanceMode])
 
   useEffect(() => {
     const viewer = viewerRef.current
@@ -911,7 +961,7 @@ export default function CesiumViewer({
           const image = await tiff.getImage()
           const samples = image.getSamplesPerPixel()
           if (cancelled) return
-          if (samples >= 3) await addOrthomosaic(viewer, file, onStatus)
+          if (samples >= 3) await addOrthomosaic(viewer, file, onStatus, onAddOrthoOverlay)
           else await addElevationGeoTiff(viewer, file, onStatus)
         } else if (name.endsWith('.json') && file.size < 5_000_000) {
           const text = await file.text()

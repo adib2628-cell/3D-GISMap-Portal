@@ -9,7 +9,7 @@ import {
 import MapCanvas from './components/MapCanvas'
 import CesiumViewer from './components/CesiumViewer'
 import type {
-  BasemapStyle, EditorTool, FeatureSelection, GISLayer, Placed3DModel, ScenePreset, StreetViewState, ViewLayoutMode
+  BasemapStyle, EditorTool, FeatureSelection, GISLayer, OrthoOverlay, Placed3DModel, ScenePreset, StreetViewState, ViewLayoutMode
 } from './types'
 import type { FeatureCollection } from 'geojson'
 import shp from 'shpjs'
@@ -263,6 +263,7 @@ export default function App() {
   const [redoStack, setRedoStack] = useState<GISLayer[][]>([])
 
   const [models3D, setModels3D] = useState<Placed3DModel[]>([])
+  const [orthoOverlays, setOrthoOverlays] = useState<OrthoOverlay[]>([])
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null)
 
   const [activeTab, setActiveTab] = useState<'layers' | 'table' | 'analytics'>('layers')
@@ -273,6 +274,7 @@ export default function App() {
   const [scenePreset, setScenePreset] = useState<ScenePreset>('3d-scene')
   const [basemapEnabled, setBasemapEnabled] = useState<boolean>(true)
   const [basemapStyle, setBasemapStyle] = useState<BasemapStyle>('world-hillshade')
+  const [performanceMode, setPerformanceMode] = useState<PerformanceMode>('balanced')
   const [streetView, setStreetView] = useState<StreetViewState>({
     enabled: false,
     lon: 101.505,
@@ -770,6 +772,27 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+              type="button"
+              onClick={() => {
+                const next: PerformanceMode = performanceMode === 'balanced' ? 'performance' : 'balanced'
+                setPerformanceMode(next)
+                setMessage(
+                  next === 'performance'
+                    ? '3D Fast Mode ON · Lower render scale & FXAA off for heavy 3D layers'
+                    : '3D Balanced Mode ON · Full render resolution & FXAA'
+                )
+              }}
+              className={`px-2 py-1 rounded text-[11px] flex items-center gap-1 border ${
+                performanceMode === 'performance'
+                  ? 'bg-amber-700/80 text-white border-amber-400/60 font-semibold'
+                  : 'bg-slate-800 text-slate-300 border-slate-600 hover:bg-slate-700'
+              }`}
+              title="Toggle 3D Fast Mode for heavy 3D layers"
+            >
+              {performanceMode === 'performance' ? '3D Fast' : '3D Quality'}
+            </button>
+
             <button
               onClick={() => setBasemapEnabled(prev => !prev)}
               className={`px-2 py-1 rounded text-[11px] flex items-center gap-1 border ${
@@ -1057,6 +1080,41 @@ export default function App() {
                 </div>
               )}
 
+              {orthoOverlays.length > 0 && (
+                <div className="pt-2 border-t border-slate-200 space-y-1.5">
+                  <div className="text-[10px] font-bold uppercase text-slate-500 tracking-wider">
+                    Orthomosaics ({orthoOverlays.length})
+                  </div>
+                  {orthoOverlays.map(o => (
+                    <div key={o.id} className="p-2 rounded border border-slate-200 bg-white flex items-center justify-between gap-1.5">
+                      <span className="text-xs font-semibold text-slate-800 truncate">{o.name}</span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOrthoOverlays(prev =>
+                              prev.map(item => (item.id === o.id ? { ...item, visible: !item.visible } : item))
+                            )
+                          }
+                          className="p-0.5"
+                          title="Toggle orthomosaic visibility"
+                        >
+                          {o.visible ? <Eye size={13} className="text-sky-700" /> : <EyeOff size={13} className="text-slate-300" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOrthoOverlays(prev => prev.filter(item => item.id !== o.id))}
+                          className="text-slate-400 hover:text-red-600 p-0.5"
+                          title="Remove orthomosaic"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <button
                 onClick={() => inputRef.current?.click()}
                 className="w-full border border-dashed border-slate-300 bg-white rounded p-2.5 text-[11px] text-slate-600 hover:bg-sky-50/50 hover:border-sky-400 flex items-center justify-center gap-1.5"
@@ -1196,164 +1254,127 @@ export default function App() {
           </div>
 
           <div className="flex-1 relative min-h-0 bg-slate-900 flex">
-            {viewMode === '2d' && (
-              <div className="w-full h-full relative">
-                <MapCanvas
-                  layers={layers}
-                  onMeasure={setMessage}
-                  target={target}
-                  activeTool={activeTool}
-                  selectedFeature={selectedFeature}
-                  onSelectFeature={sel => {
-                    setSelectedFeature(sel)
-                    setSelectedModelId(null)
-                  }}
-                  onCreateFeature={handleCreateFeature}
-                  basemapEnabled={basemapEnabled}
-                  basemapStyle={basemapStyle}
-                />
-                <div className="absolute top-3 left-3 z-[500] bg-white/95 border border-slate-300 rounded px-2.5 py-1.5 text-[10px] text-slate-700 flex items-center gap-1.5">
-                  <MapPin size={12} className="text-[#0079c1]" /> {basemapEnabled ? (basemapStyle === "world-imagery" ? "Esri World Imagery" : "ArcGIS World Hillshade") : "Basemap OFF"} <span className="text-slate-300">|</span> WGS 84
-                </div>
-                <div className="absolute bottom-3 left-3 z-[500] bg-white/95 border border-slate-300 rounded px-2.5 py-1.5 text-[10px] text-slate-700 flex items-center gap-1.5">
-                  <Ruler size={12} /> Draw polyline / polygon / point to measure & create features
-                </div>
+            {/* Unified 2D Map Pane (persists across 2D and Split without losing layers or orthos) */}
+            <div
+              className={`${
+                viewMode === '2d'
+                  ? 'w-full h-full block'
+                  : viewMode === 'split'
+                    ? 'w-1/2 h-full border-r border-slate-700 block'
+                    : 'hidden'
+              } relative`}
+            >
+              <MapCanvas
+                layers={layers}
+                orthoOverlays={orthoOverlays}
+                onMeasure={setMessage}
+                target={target}
+                activeTool={activeTool}
+                selectedFeature={selectedFeature}
+                onSelectFeature={sel => {
+                  setSelectedFeature(sel)
+                  setSelectedModelId(null)
+                }}
+                onCreateFeature={handleCreateFeature}
+                basemapEnabled={basemapEnabled}
+                basemapStyle={basemapStyle}
+              />
+              <div className="absolute top-3 left-3 z-[500] bg-white/95 border border-slate-300 rounded px-2.5 py-1.5 text-[10px] text-slate-700 flex items-center gap-1.5">
+                <MapPin size={12} className="text-[#0079c1]" />{' '}
+                {basemapEnabled
+                  ? basemapStyle === 'world-imagery'
+                    ? 'Esri World Imagery'
+                    : 'ArcGIS World Hillshade'
+                  : 'Basemap OFF'}{' '}
+                <span className="text-slate-300">|</span> WGS 84
               </div>
-            )}
-
-            {viewMode === '3d' && (
-              <div className="w-full h-full relative">
-                <CesiumViewer
-                  files={assetFiles}
-                  layers={layers}
-                  models3D={models3D}
-                  selectedModelId={selectedModelId}
-                  onSelectModel={id => {
-                    setSelectedModelId(id)
-                    if (id) setSelectedFeature(null)
-                  }}
-                  onAdd3DModel={m => setModels3D(prev => [...prev, m])}
-                  onUpdate3DModel={(id, patch) =>
-                    setModels3D(prev =>
-                      prev.map(m => {
-                        if (m.id !== id) return m
-                        return {
-                          ...m,
-                          height: patch.height !== undefined ? Math.max(0, Number((m.height + patch.height).toFixed(1))) : m.height,
-                          scale: patch.scale !== undefined ? Math.max(0.05, Number((m.scale + patch.scale).toFixed(2))) : m.scale,
-                          headingDeg:
-                            patch.headingDeg !== undefined
-                              ? Number(((m.headingDeg + patch.headingDeg) % 360).toFixed(1))
-                              : m.headingDeg,
-                          lon: patch.lon ?? m.lon,
-                          lat: patch.lat ?? m.lat,
-                          pitchDeg: patch.pitchDeg ?? m.pitchDeg,
-                          rollDeg: patch.rollDeg ?? m.rollDeg,
-                          visible: patch.visible ?? m.visible
-                        }
-                      })
-                    )
-                  }
-                  activeTool={activeTool}
-                  scenePreset={scenePreset}
-                  basemapEnabled={basemapEnabled}
-                  basemapStyle={basemapStyle}
-                  streetView={streetView}
-                  onUpdateStreetView={patch => setStreetView(prev => ({ ...prev, ...patch }))}
-                  selectedFeature={selectedFeature}
-                  onSelectFeature={sel => {
-                    setSelectedFeature(sel)
-                    if (sel) setSelectedModelId(null)
-                  }}
-                  onTransformFeature={handleTransformFeature}
-                  onCreateFeatureAt={handleCreateFeatureAt3D}
-                  focusTarget={focusTarget}
-                  onStatus={setMessage}
-                />
-                <div className="absolute bottom-3 left-3 z-[500] max-w-[390px] bg-slate-950/85 border border-slate-700/70 text-slate-100 rounded px-3 py-2 text-[10px] leading-relaxed pointer-events-none">
-                  <b className="text-sky-300">3D Editor</b> · Active: <span className="uppercase font-semibold">{activeTool}</span>
-                  <br />
-                  Select 3D features/models and drag to <b>Move</b>, <b>Extrude</b>, <b>Scale</b>, or <b>Rotate</b>, or click globe to place <b>+ Point / + Line / + Polygon</b>.
+              {viewMode === 'split' && (
+                <div className="absolute top-2 right-2 z-[500] bg-slate-900/85 text-white text-[10px] px-2 py-0.5 rounded">
+                  2D Map
                 </div>
+              )}
+              <div className="absolute bottom-3 left-3 z-[500] bg-white/95 border border-slate-300 rounded px-2.5 py-1.5 text-[10px] text-slate-700 flex items-center gap-1.5">
+                <Ruler size={12} /> Draw polyline / polygon / point to measure & create features
               </div>
-            )}
+            </div>
 
-            {viewMode === 'split' && (
-              <>
-                <div className="w-1/2 h-full border-r border-slate-700 relative">
-                  <MapCanvas
-                    layers={layers}
-                    onMeasure={setMessage}
-                    target={target}
-                    activeTool={activeTool}
-                    selectedFeature={selectedFeature}
-                    onSelectFeature={sel => {
-                      setSelectedFeature(sel)
-                      setSelectedModelId(null)
-                    }}
-                    onCreateFeature={handleCreateFeature}
-                  
-                  basemapEnabled={basemapEnabled}
-                  basemapStyle={basemapStyle}
-                />
-                  <div className="absolute top-2 left-2 z-[500] bg-slate-900/85 text-white text-[10px] px-2 py-0.5 rounded">
-                    2D Map
-                  </div>
+            {/* Unified 3D Scene Pane (persists across 3D and Split so switching panes never loses data) */}
+            <div
+              className={`${
+                viewMode === '3d'
+                  ? 'w-full h-full block'
+                  : viewMode === 'split'
+                    ? 'w-1/2 h-full block'
+                    : 'hidden'
+              } relative`}
+            >
+              <CesiumViewer
+                files={assetFiles}
+                layers={layers}
+                models3D={models3D}
+                selectedModelId={selectedModelId}
+                onSelectModel={id => {
+                  setSelectedModelId(id)
+                  if (id) setSelectedFeature(null)
+                }}
+                onAdd3DModel={m => setModels3D(prev => [...prev, m])}
+                onAddOrthoOverlay={o => setOrthoOverlays(prev => [...prev, o])}
+                onUpdate3DModel={(id, patch) =>
+                  setModels3D(prev =>
+                    prev.map(m => {
+                      if (m.id !== id) return m
+                      return {
+                        ...m,
+                        height:
+                          patch.height !== undefined
+                            ? Math.max(0, Number((m.height + patch.height).toFixed(1)))
+                            : m.height,
+                        scale:
+                          patch.scale !== undefined
+                            ? Math.max(0.05, Number((m.scale + patch.scale).toFixed(2)))
+                            : m.scale,
+                        headingDeg:
+                          patch.headingDeg !== undefined
+                            ? Number(((m.headingDeg + patch.headingDeg) % 360).toFixed(1))
+                            : m.headingDeg,
+                        lon: patch.lon ?? m.lon,
+                        lat: patch.lat ?? m.lat,
+                        pitchDeg: patch.pitchDeg ?? m.pitchDeg,
+                        rollDeg: patch.rollDeg ?? m.rollDeg,
+                        visible: patch.visible ?? m.visible
+                      }
+                    })
+                  )
+                }
+                activeTool={activeTool}
+                scenePreset={scenePreset}
+                basemapEnabled={basemapEnabled}
+                basemapStyle={basemapStyle}
+                streetView={streetView}
+                onUpdateStreetView={patch => setStreetView(prev => ({ ...prev, ...patch }))}
+                selectedFeature={selectedFeature}
+                onSelectFeature={sel => {
+                  setSelectedFeature(sel)
+                  if (sel) setSelectedModelId(null)
+                }}
+                onTransformFeature={handleTransformFeature}
+                onCreateFeatureAt={handleCreateFeatureAt3D}
+                focusTarget={focusTarget}
+                onStatus={setMessage}
+              />
+              {viewMode === 'split' && (
+                <div className="absolute top-2 left-2 z-[500] bg-slate-900/85 text-white text-[10px] px-2 py-0.5 rounded">
+                  3D Scene
                 </div>
-                <div className="w-1/2 h-full relative">
-                  <CesiumViewer
-                    files={assetFiles}
-                    layers={layers}
-                    models3D={models3D}
-                    selectedModelId={selectedModelId}
-                    onSelectModel={id => {
-                      setSelectedModelId(id)
-                      if (id) setSelectedFeature(null)
-                    }}
-                    onAdd3DModel={m => setModels3D(prev => [...prev, m])}
-                    onUpdate3DModel={(id, patch) =>
-                      setModels3D(prev =>
-                        prev.map(m => {
-                          if (m.id !== id) return m
-                          return {
-                            ...m,
-                            height: patch.height !== undefined ? Math.max(0, Number((m.height + patch.height).toFixed(1))) : m.height,
-                            scale: patch.scale !== undefined ? Math.max(0.05, Number((m.scale + patch.scale).toFixed(2))) : m.scale,
-                            headingDeg:
-                              patch.headingDeg !== undefined
-                                ? Number(((m.headingDeg + patch.headingDeg) % 360).toFixed(1))
-                                : m.headingDeg,
-                            lon: patch.lon ?? m.lon,
-                            lat: patch.lat ?? m.lat,
-                            pitchDeg: patch.pitchDeg ?? m.pitchDeg,
-                            rollDeg: patch.rollDeg ?? m.rollDeg,
-                            visible: patch.visible ?? m.visible
-                          }
-                        })
-                      )
-                    }
-                    activeTool={activeTool}
-                    scenePreset={scenePreset}
-                  basemapEnabled={basemapEnabled}
-                  basemapStyle={basemapStyle}
-                  streetView={streetView}
-                  onUpdateStreetView={patch => setStreetView(prev => ({ ...prev, ...patch }))}
-                    selectedFeature={selectedFeature}
-                    onSelectFeature={sel => {
-                      setSelectedFeature(sel)
-                      if (sel) setSelectedModelId(null)
-                    }}
-                    onTransformFeature={handleTransformFeature}
-                    onCreateFeatureAt={handleCreateFeatureAt3D}
-                    focusTarget={focusTarget}
-                    onStatus={setMessage}
-                  />
-                  <div className="absolute top-2 left-2 z-[500] bg-slate-900/85 text-white text-[10px] px-2 py-0.5 rounded">
-                    3D Scene
-                  </div>
-                </div>
-              </>
-            )}
+              )}
+              <div className="absolute bottom-3 left-3 z-[500] max-w-[390px] bg-slate-950/85 border border-slate-700/70 text-slate-100 rounded px-3 py-2 text-[10px] leading-relaxed pointer-events-none">
+                <b className="text-sky-300">3D Editor</b> · Active:{' '}
+                <span className="uppercase font-semibold">{activeTool}</span>
+                <br />
+                Select 3D features/models and drag to <b>Move</b>, <b>Extrude</b>, <b>Scale</b>, or{' '}
+                <b>Rotate</b>, or click globe to place <b>+ Point / + Line / + Polygon</b>.
+              </div>
+            </div>
 
             {streetView.enabled && (
               <div className="absolute top-3 right-3 z-[600] w-[245px] bg-slate-950/90 text-slate-100 border border-amber-500/50 rounded-md p-2.5 shadow-lg text-[10px] space-y-2">
@@ -1382,7 +1403,9 @@ export default function App() {
                     max={360}
                     step={5}
                     value={streetView.headingDeg}
-                    onChange={e => setStreetView(prev => ({ ...prev, headingDeg: Number(e.target.value) }))}
+                    onChange={e =>
+                      setStreetView(prev => ({ ...prev, headingDeg: Number(e.target.value) }))
+                    }
                     className="w-full accent-amber-500"
                   />
                 </div>
@@ -1397,7 +1420,9 @@ export default function App() {
                     max={45}
                     step={2}
                     value={streetView.pitchDeg}
-                    onChange={e => setStreetView(prev => ({ ...prev, pitchDeg: Number(e.target.value) }))}
+                    onChange={e =>
+                      setStreetView(prev => ({ ...prev, pitchDeg: Number(e.target.value) }))
+                    }
                     className="w-full accent-amber-500"
                   />
                 </div>
@@ -1412,7 +1437,9 @@ export default function App() {
                     max={150}
                     step={2}
                     value={streetView.altitudeM}
-                    onChange={e => setStreetView(prev => ({ ...prev, altitudeM: Number(e.target.value) }))}
+                    onChange={e =>
+                      setStreetView(prev => ({ ...prev, altitudeM: Number(e.target.value) }))
+                    }
                     className="w-full accent-amber-500"
                   />
                 </div>

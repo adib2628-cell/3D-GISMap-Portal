@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
-import { MapContainer, TileLayer, GeoJSON, useMap, Marker } from 'react-leaflet'
+import { MapContainer, TileLayer, GeoJSON, ImageOverlay, useMap, Marker } from 'react-leaflet'
 import L from 'leaflet'
-import type { BasemapStyle, EditorTool, FeatureSelection, GISLayer } from '../types'
+import type { BasemapStyle, EditorTool, FeatureSelection, GISLayer, OrthoOverlay } from '../types'
 
 const ARCGIS_HILLSHADE_URL =
   'https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}'
@@ -117,7 +117,8 @@ export default function MapCanvas({
   onCreateFeature,
   activeTool,
   basemapEnabled,
-  basemapStyle
+  basemapStyle,
+  orthoOverlays = []
 }: {
   layers: GISLayer[]
   onMeasure: (message: string) => void
@@ -128,6 +129,7 @@ export default function MapCanvas({
   activeTool: EditorTool
   basemapEnabled: boolean
   basemapStyle: BasemapStyle
+  orthoOverlays?: OrthoOverlay[]
 }) {
   const center: [number, number] = [3.138, 101.505]
   const tileUrl = basemapStyle === 'world-imagery' ? ARCGIS_IMAGERY_URL : ARCGIS_HILLSHADE_URL
@@ -144,6 +146,19 @@ export default function MapCanvas({
           maxZoom={19}
         />
       )}
+      {orthoOverlays
+        .filter(o => o.visible)
+        .map(o => (
+          <ImageOverlay
+            key={o.id}
+            url={o.imageUrl}
+            bounds={[
+              [o.south, o.west],
+              [o.north, o.east]
+            ]}
+            opacity={0.92}
+          />
+        ))}
       {layers
         .filter(layer => layer.visible)
         .map(layer => (

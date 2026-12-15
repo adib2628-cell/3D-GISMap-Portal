@@ -69,3 +69,16 @@ export type Placed3DModel = {
   visible: boolean
   vertexCount?: number
 }
+
+export type OrthoOverlay = {
+  id: string
+  name: string
+  imageUrl: string
+  west: number
+  south: number
+  east: number
+  north: number
+  visible: boolean
+}
+
+export type PerformanceMode = 'balanced' | 'performance'
