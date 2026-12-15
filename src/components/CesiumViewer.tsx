@@ -678,14 +678,14 @@ export default function CesiumViewer({
         const parsed = parseObjStatsAndPositions(m.objText, m.mtlText)
         if (parsed.localPositions.length >= 9 && parsed.indices.length >= 3) {
           const isSel = selectedModelId === m.id
+          const objAttrs = new GeometryAttributes()
+          objAttrs.position = new GeometryAttribute({
+            componentDatatype: ComponentDatatype.DOUBLE,
+            componentsPerAttribute: 3,
+            values: new Float64Array(parsed.localPositions)
+          })
           const geom = new Geometry({
-            attributes: new GeometryAttributes({
-              position: new GeometryAttribute({
-                componentDatatype: ComponentDatatype.DOUBLE,
-                componentsPerAttribute: 3,
-                values: new Float64Array(parsed.localPositions)
-              })
-            }),
+            attributes: objAttrs,
             indices: new Uint32Array(parsed.indices),
             primitiveType: PrimitiveType.TRIANGLES,
             boundingSphere: BoundingSphere.fromVertices(parsed.localPositions)
