@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Viewer, UrlTemplateImageryProvider, Cartesian3, ScreenSpaceEventHandler, ScreenSpaceEventType, Cartographic, Math as CesiumMath, HeadingPitchRoll, Transforms, Color, Entity } from 'cesium'
+import { Viewer, UrlTemplateImageryProvider, Cartesian3, ScreenSpaceEventHandler, ScreenSpaceEventType, Cartographic, Math as CesiumMath, HeadingPitchRoll, Transforms, Entity, ConstantPositionProperty, ConstantProperty } from 'cesium'
 import 'cesium/Build/Cesium/Widgets/widgets.css'
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js'
@@ -54,12 +54,12 @@ export default function CesiumViewer({ files, onStatus }: Props) {
         const cart = viewer.camera.pickEllipsoid(event.endPosition, viewer.scene.globe.ellipsoid)
         if (cart) {
           const p = Cartographic.fromCartesian(cart)
-          item.entity.position = Cartesian3.fromRadians(p.longitude,p.latitude,0)
+          item.entity.position = new ConstantPositionProperty(Cartesian3.fromRadians(p.longitude,p.latitude,0))
         }
       } else if (modeRef.current === 'rotate') {
         item.heading = start.heading + (event.endPosition.x-start.x)*0.01
         const pos = item.entity.position?.getValue(viewer.clock.currentTime)
-        if (pos) item.entity.orientation = Transforms.headingPitchRollQuaternion(pos,new HeadingPitchRoll(item.heading,0,0))
+        if (pos) item.entity.orientation = new ConstantProperty(Transforms.headingPitchRollQuaternion(pos,new HeadingPitchRoll(item.heading,0,0)))
       } else {
         item.scale = Math.max(0.01,Math.min(100,start.scale + (event.endPosition.y-start.y)*-0.01))
         if (item.entity.model) item.entity.model.scale = item.scale
@@ -93,7 +93,7 @@ export default function CesiumViewer({ files, onStatus }: Props) {
             const textureFiles=files.filter(f=>/\.(jpg|jpeg|png|webp)$/i.test(f.name))
             const textureUrls=new Map<string,string>()
             textureFiles.forEach(texture=>{const textureUrl=URL.createObjectURL(texture);urlsRef.current.push(textureUrl);textureUrls.set(texture.name.toLowerCase(),textureUrl)})
-            manager.setURLModifier((requested)=>{const key=requested.split(/[\\/]/).pop()?.toLowerCase()||'';return textureUrls.get(key)||requested})
+            manager.setURLModifier((requested: string)=>{const key=requested.split(/[\\/]/).pop()?.toLowerCase()||'';return textureUrls.get(key)||requested})
             let loader=new OBJLoader(manager)
             if (mtlFile) {
               const materials=new MTLLoader(manager).parse(await mtlFile.text(),'')
@@ -102,7 +102,9 @@ export default function CesiumViewer({ files, onStatus }: Props) {
             }
             const object=loader.parse(objText)
             const exporter=new GLTFExporter()
-            const result=await new Promise<ArrayBuffer>((resolve,reject)=>exporter.parse(object,(gltf:any)=>gltf instanceof ArrayBuffer?resolve(gltf):reject(new Error('OBJ conversion did not produce binary GLB.')),reject,{binary:true,onlyVisible:true}))
+            const gltf=await exporter.parseAsync(object,{binary:true,onlyVisible:true,embedImages:true})
+            if (!(gltf instanceof ArrayBuffer)) throw new Error('OBJ conversion did not produce binary GLB.')
+            const result=gltf
             url=URL.createObjectURL(new Blob([result],{type:'model/gltf-binary'}))
           } else url=URL.createObjectURL(file)
           if (cancelled) { URL.revokeObjectURL(url); return }
@@ -131,7 +133,7 @@ export default function CesiumViewer({ files, onStatus }: Props) {
     <div className="absolute top-3 left-3 z-[600] w-[270px] max-h-[55%] overflow-auto rounded-xl border border-slate-600 bg-slate-950/90 p-3 text-white shadow-xl backdrop-blur">
       <div className="mb-3 flex items-center justify-between"><div><div className="text-xs font-bold tracking-wide">3D MODEL CONTENTS</div><div className="text-[10px] text-slate-400">{models.length} model(s)</div></div><span className="rounded bg-sky-500/20 px-2 py-1 text-[9px] text-sky-200">EDITOR</span></div>
       {models.length===0?<div className="rounded-lg border border-dashed border-slate-600 p-4 text-center text-[11px] text-slate-400">Upload GLB / GLTF / OBJ to add a 3D model.</div>:models.map(m=><div key={m.id} className={`mb-2 rounded-lg border p-2 ${selected===m.id?'border-sky-400 bg-sky-900/40':'border-slate-700 bg-slate-900/60'}`}><div className="flex items-center gap-2"><button onClick={()=>toggle(m.id)} className="text-slate-300">{m.visible?'◉':'○'}</button><button onClick={()=>{setSelected(m.id);selectedRef.current=m.id;focus(m)}} className="min-w-0 flex-1 truncate text-left text-[11px] font-semibold">{m.name}</button><button title="Rename" onClick={()=>rename(m.id)} className="text-slate-400">✎</button><button title="Delete" onClick={()=>remove(m.id)} className="text-rose-300">×</button></div><div className="mt-1 pl-6 text-[9px] text-slate-500">{selected===m.id?'Selected':'Click name to select'}</div></div>)}
-      <div className="mt-3 border-t border-slate-700 pt-3"><div className="mb-2 text-[10px] font-semibold text-slate-300">TRANSFORM TOOL</div><div className="grid grid-cols-3 gap-1">{(['move','rotate','scale'] as Mode[]).map(v=><button key={v} onClick={()=>setMode(v)} className={`rounded-md px-2 py-2 text-[10px] font-semibold capitalize ${mode===v?'bg-sky-600 text-white':'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}>{v}</button>)}</div><div className="mt-2 text-[9px] leading-relaxed text-slate-400">{mode==='move'?'Drag on the globe to reposition selected model.':mode==='rotate'?'Drag horizontally to rotate selected model.':'Drag vertically to change model scale.'}</div><button onClick={()=>{const m=modelsRef.current.find(x=>x.id===selected);if(!m)return; m.heading=0;m.scale=1;m.entity.position=Cartesian3.fromDegrees(101.9758,4.2105,0);m.entity.orientation=Transforms.headingPitchRollQuaternion(Cartesian3.fromDegrees(101.9758,4.2105,0),new HeadingPitchRoll(0,0,0));if(m.entity.model)m.entity.model.scale=1;sync()}} disabled={!selected} className="mt-2 w-full rounded-md border border-slate-600 px-2 py-2 text-[10px] text-slate-300 disabled:opacity-40">Reset transform</button></div>
+      <div className="mt-3 border-t border-slate-700 pt-3"><div className="mb-2 text-[10px] font-semibold text-slate-300">TRANSFORM TOOL</div><div className="grid grid-cols-3 gap-1">{(['move','rotate','scale'] as Mode[]).map(v=><button key={v} onClick={()=>setMode(v)} className={`rounded-md px-2 py-2 text-[10px] font-semibold capitalize ${mode===v?'bg-sky-600 text-white':'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}>{v}</button>)}</div><div className="mt-2 text-[9px] leading-relaxed text-slate-400">{mode==='move'?'Drag on the globe to reposition selected model.':mode==='rotate'?'Drag horizontally to rotate selected model.':'Drag vertically to change model scale.'}</div><button onClick={()=>{const m=modelsRef.current.find(x=>x.id===selected);if(!m)return; m.heading=0;m.scale=1;const resetPosition=Cartesian3.fromDegrees(101.9758,4.2105,0);m.entity.position=new ConstantPositionProperty(resetPosition);m.entity.orientation=new ConstantProperty(Transforms.headingPitchRollQuaternion(resetPosition,new HeadingPitchRoll(0,0,0)));if(m.entity.model)m.entity.model.scale=1;sync()}} disabled={!selected} className="mt-2 w-full rounded-md border border-slate-600 px-2 py-2 text-[10px] text-slate-300 disabled:opacity-40">Reset transform</button></div>
     </div>
     <div className="absolute bottom-3 right-3 z-[600] rounded-lg bg-slate-950/85 px-3 py-2 text-[10px] text-white shadow">{dragging?'Editing model…':selected?'Model selected · drag to edit':'Select a model to start editing'}</div>
   </div>
