@@ -934,7 +934,7 @@ export default function App() {
                     >
                       <div className="flex items-center justify-between gap-1">
                         <span className="text-xs font-semibold text-slate-800 truncate">{m.name}</span>
-                        {m.convertedFromObj && (
+                        {m.format === 'OBJ' && (
                           <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-semibold">
                             OBJ
                           </span>
