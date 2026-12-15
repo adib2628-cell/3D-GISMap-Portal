@@ -1,7 +1,12 @@
 import { useEffect } from 'react'
 import { MapContainer, TileLayer, GeoJSON, useMap, Marker } from 'react-leaflet'
 import L from 'leaflet'
-import type { EditorTool, FeatureSelection, GISLayer } from '../types'
+import type { BasemapStyle, EditorTool, FeatureSelection, GISLayer } from '../types'
+
+const ARCGIS_HILLSHADE_URL =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}'
+const ARCGIS_IMAGERY_URL =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
 
 function MapTools({
   onMeasure,
@@ -110,7 +115,9 @@ export default function MapCanvas({
   selectedFeature,
   onSelectFeature,
   onCreateFeature,
-  activeTool
+  activeTool,
+  basemapEnabled,
+  basemapStyle
 }: {
   layers: GISLayer[]
   onMeasure: (message: string) => void
@@ -119,17 +126,24 @@ export default function MapCanvas({
   onSelectFeature: (selection: FeatureSelection) => void
   onCreateFeature: (geometry: any) => void
   activeTool: EditorTool
+  basemapEnabled: boolean
+  basemapStyle: BasemapStyle
 }) {
   const center: [number, number] = [3.138, 101.505]
+  const tileUrl = basemapStyle === 'world-imagery' ? ARCGIS_IMAGERY_URL : ARCGIS_HILLSHADE_URL
 
   return (
     <MapContainer center={center} zoom={14} scrollWheelZoom>
       <FlyTo target={target} />
       {target && <Marker position={target} />}
-      <TileLayer
-        attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-        url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-      />
+      {basemapEnabled && (
+        <TileLayer
+          key={`2d-${basemapStyle}`}
+          attribution="Esri, Airbus, USGS, NGA, CGIAR, Robinson, NCEAS, NLS, OS, NMA, Geodatastyrelsen, Rijkswaterstaat, GSA, Geoland, FEMA, Intermap"
+          url={tileUrl}
+          maxZoom={19}
+        />
+      )}
       {layers
         .filter(layer => layer.visible)
         .map(layer => (

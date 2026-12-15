@@ -4,12 +4,12 @@ import {
   Trash2, MapPin, ChevronDown, Menu, Plane, FileUp, Globe2, Box,
   MousePointer, Move, Maximize2, RotateCw, ArrowUpFromLine, PlusCircle,
   Sliders, Undo2, Redo2, Columns2, Compass, Lock, Unlock, Download,
-  FolderPlus, CheckCircle2, X, Sparkles
+  FolderPlus, CheckCircle2, X, Sparkles, Navigation
 } from 'lucide-react'
 import MapCanvas from './components/MapCanvas'
 import CesiumViewer from './components/CesiumViewer'
 import type {
-  EditorTool, FeatureSelection, GISLayer, Placed3DModel, ScenePreset, ViewLayoutMode
+  BasemapStyle, EditorTool, FeatureSelection, GISLayer, Placed3DModel, ScenePreset, StreetViewState, ViewLayoutMode
 } from './types'
 import type { FeatureCollection } from 'geojson'
 import shp from 'shpjs'
@@ -271,6 +271,16 @@ export default function App() {
   const [activeTool, setActiveTool] = useState<EditorTool>('select')
   const [viewMode, setViewMode] = useState<ViewLayoutMode>('3d')
   const [scenePreset, setScenePreset] = useState<ScenePreset>('3d-scene')
+  const [basemapEnabled, setBasemapEnabled] = useState<boolean>(true)
+  const [basemapStyle, setBasemapStyle] = useState<BasemapStyle>('world-hillshade')
+  const [streetView, setStreetView] = useState<StreetViewState>({
+    enabled: false,
+    lon: 101.505,
+    lat: 3.138,
+    altitudeM: 12,
+    headingDeg: 45,
+    pitchDeg: -5
+  })
   const [selectedFeature, setSelectedFeature] = useState<FeatureSelection>({
     layerId: 'survey-blocks-3d',
     featureIndex: 0
@@ -711,7 +721,11 @@ export default function App() {
               accept=".tif,.tiff,.glb,.gltf,.obj,.mtl,.png,.jpg,.jpeg"
               multiple
               className="hidden"
-              onChange={e => setAssetFiles(Array.from(e.target.files || []))}
+              onChange={e => {
+                const picked = Array.from(e.target.files || [])
+                if (picked.length > 0) setAssetFiles(picked)
+                if (assetInputRef.current) assetInputRef.current.value = ''
+              }}
             />
           </div>
         </div>
@@ -756,6 +770,59 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              onClick={() => setBasemapEnabled(prev => !prev)}
+              className={`px-2 py-1 rounded text-[11px] flex items-center gap-1 border ${
+                basemapEnabled
+                  ? 'bg-emerald-700/80 text-white border-emerald-500/60 font-medium'
+                  : 'bg-slate-800 text-slate-400 border-slate-600'
+              }`}
+              title="Toggle Basemap On / Off"
+            >
+              {basemapEnabled ? <Eye size={12} /> : <EyeOff size={12} />}
+              Basemap {basemapEnabled ? 'ON' : 'OFF'}
+            </button>
+
+            {basemapEnabled && (
+              <select
+                value={basemapStyle}
+                onChange={e => setBasemapStyle(e.target.value as BasemapStyle)}
+                className="bg-slate-800 text-slate-100 border border-slate-600 rounded px-2 py-1 text-[11px] outline-none"
+              >
+                <option value="world-hillshade">World Hillshade</option>
+                <option value="world-imagery">World Imagery</option>
+              </select>
+            )}
+
+            <button
+              onClick={() =>
+                setStreetView(prev => {
+                  const nextEnabled = !prev.enabled
+                  const anchorLon = selectedModel ? selectedModel.lon : 101.505
+                  const anchorLat = selectedModel ? selectedModel.lat : 3.138
+                  setMessage(
+                    nextEnabled
+                      ? 'Street View 3D ON · Shift+Click 3D scene to move camera'
+                      : 'Street View 3D OFF'
+                  )
+                  return {
+                    ...prev,
+                    enabled: nextEnabled,
+                    lon: nextEnabled ? anchorLon : prev.lon,
+                    lat: nextEnabled ? anchorLat : prev.lat
+                  }
+                })
+              }
+              className={`px-2 py-1 rounded text-[11px] flex items-center gap-1 border ${
+                streetView.enabled
+                  ? 'bg-amber-600 text-white border-amber-400 font-semibold'
+                  : 'bg-slate-800 text-slate-200 border-slate-600 hover:bg-slate-700'
+              }`}
+              title="Earth Pro 3D Street View"
+            >
+              <Navigation size={12} /> Street View 3D
+            </button>
+
             <select
               value={scenePreset}
               onChange={e => setScenePreset(e.target.value as ScenePreset)}
@@ -910,11 +977,53 @@ export default function App() {
                 )
               })}
 
-              {/* 3D Models (Converted OBJ / GLB) Section */}
+              {/* 3D Models (OBJ) Section */}
               {models3D.length > 0 && (
                 <div className="pt-2 border-t border-slate-200 space-y-1.5">
-                  <div className="text-[10px] font-bold uppercase text-slate-500 tracking-wider">
-                    3D Models (GLB / OBJ)
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[10px] font-bold uppercase text-slate-500 tracking-wider">
+                      3D Models ({models3D.length})
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const anyVisible = models3D.some(item => item.visible)
+                          const nextVis = !anyVisible
+                          setModels3D(prev => prev.map(item => ({ ...item, visible: nextVis })))
+                          setMessage(
+                            nextVis
+                              ? `Shown all ${models3D.length} 3D model(s)`
+                              : `Hidden all ${models3D.length} 3D model(s)`
+                          )
+                        }}
+                        className="text-[9px] px-1.5 py-0.5 rounded bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-medium flex items-center gap-0.5"
+                        title="Hide or show all 3D models at once"
+                      >
+                        {models3D.some(item => item.visible) ? (
+                          <>
+                            <EyeOff size={10} /> Hide All
+                          </>
+                        ) : (
+                          <>
+                            <Eye size={10} /> Show All
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const count = models3D.length
+                          setModels3D([])
+                          setSelectedModelId(null)
+                          setMessage(`Cleared all ${count} 3D model(s) from scene`)
+                        }}
+                        className="text-[9px] px-1.5 py-0.5 rounded bg-white hover:bg-red-50 border border-red-200 text-red-600 font-medium flex items-center gap-0.5"
+                        title="Remove all 3D models at once"
+                      >
+                        <Trash2 size={10} /> Clear All
+                      </button>
+                    </div>
                   </div>
                   {models3D.map(m => (
                     <div
@@ -1100,9 +1209,11 @@ export default function App() {
                     setSelectedModelId(null)
                   }}
                   onCreateFeature={handleCreateFeature}
+                  basemapEnabled={basemapEnabled}
+                  basemapStyle={basemapStyle}
                 />
                 <div className="absolute top-3 left-3 z-[500] bg-white/95 border border-slate-300 rounded px-2.5 py-1.5 text-[10px] text-slate-700 flex items-center gap-1.5">
-                  <MapPin size={12} className="text-[#0079c1]" /> OpenStreetMap <span className="text-slate-300">|</span> WGS 84
+                  <MapPin size={12} className="text-[#0079c1]" /> {basemapEnabled ? (basemapStyle === "world-imagery" ? "Esri World Imagery" : "ArcGIS World Hillshade") : "Basemap OFF"} <span className="text-slate-300">|</span> WGS 84
                 </div>
                 <div className="absolute bottom-3 left-3 z-[500] bg-white/95 border border-slate-300 rounded px-2.5 py-1.5 text-[10px] text-slate-700 flex items-center gap-1.5">
                   <Ruler size={12} /> Draw polyline / polygon / point to measure & create features
@@ -1145,6 +1256,10 @@ export default function App() {
                   }
                   activeTool={activeTool}
                   scenePreset={scenePreset}
+                  basemapEnabled={basemapEnabled}
+                  basemapStyle={basemapStyle}
+                  streetView={streetView}
+                  onUpdateStreetView={patch => setStreetView(prev => ({ ...prev, ...patch }))}
                   selectedFeature={selectedFeature}
                   onSelectFeature={sel => {
                     setSelectedFeature(sel)
@@ -1231,6 +1346,114 @@ export default function App() {
                   </div>
                 </div>
               </>
+            )}
+
+            {streetView.enabled && (
+              <div className="absolute top-3 right-3 z-[600] w-[245px] bg-slate-950/90 text-slate-100 border border-amber-500/50 rounded-md p-2.5 shadow-lg text-[10px] space-y-2">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+                  <span className="font-semibold text-amber-300 flex items-center gap-1">
+                    <Navigation size={12} /> Street View 3D (Earth Pro)
+                  </span>
+                  <button
+                    onClick={() => setStreetView(prev => ({ ...prev, enabled: false }))}
+                    className="text-slate-400 hover:text-white"
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+                <div className="text-[9px] text-slate-400 font-mono">
+                  {streetView.lat.toFixed(5)}, {streetView.lon.toFixed(5)} · Alt {streetView.altitudeM}m
+                </div>
+                <div>
+                  <div className="flex justify-between">
+                    <span>Heading</span>
+                    <span className="font-mono">{streetView.headingDeg}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={360}
+                    step={5}
+                    value={streetView.headingDeg}
+                    onChange={e => setStreetView(prev => ({ ...prev, headingDeg: Number(e.target.value) }))}
+                    className="w-full accent-amber-500"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between">
+                    <span>Pitch</span>
+                    <span className="font-mono">{streetView.pitchDeg}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-85}
+                    max={45}
+                    step={2}
+                    value={streetView.pitchDeg}
+                    onChange={e => setStreetView(prev => ({ ...prev, pitchDeg: Number(e.target.value) }))}
+                    className="w-full accent-amber-500"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between">
+                    <span>Camera Height</span>
+                    <span className="font-mono">{streetView.altitudeM}m</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={2}
+                    max={150}
+                    step={2}
+                    value={streetView.altitudeM}
+                    onChange={e => setStreetView(prev => ({ ...prev, altitudeM: Number(e.target.value) }))}
+                    className="w-full accent-amber-500"
+                  />
+                </div>
+                <div className="grid grid-cols-3 gap-1 pt-0.5">
+                  <button
+                    onClick={() => {
+                      const rad = (streetView.headingDeg * Math.PI) / 180
+                      setStreetView(prev => ({
+                        ...prev,
+                        lon: Number((prev.lon + Math.sin(rad) * 0.00025).toFixed(6)),
+                        lat: Number((prev.lat + Math.cos(rad) * 0.00025).toFixed(6))
+                      }))
+                    }}
+                    className="py-1 rounded bg-slate-800 hover:bg-slate-700 font-medium"
+                  >
+                    Step +
+                  </button>
+                  <button
+                    onClick={() => {
+                      const rad = (streetView.headingDeg * Math.PI) / 180
+                      setStreetView(prev => ({
+                        ...prev,
+                        lon: Number((prev.lon - Math.sin(rad) * 0.00025).toFixed(6)),
+                        lat: Number((prev.lat - Math.cos(rad) * 0.00025).toFixed(6))
+                      }))
+                    }}
+                    className="py-1 rounded bg-slate-800 hover:bg-slate-700 font-medium"
+                  >
+                    Step -
+                  </button>
+                  <button
+                    onClick={() =>
+                      setFocusTarget({
+                        lon: streetView.lon,
+                        lat: streetView.lat,
+                        alt: 900,
+                        seq: Date.now()
+                      })
+                    }
+                    className="py-1 rounded bg-sky-700 hover:bg-sky-600 font-medium"
+                  >
+                    Overview
+                  </button>
+                </div>
+                <div className="text-[9px] text-slate-400">
+                  Tip: <b>Shift + Click</b> on 3D globe to move Street View point.
+                </div>
+              </div>
             )}
 
             {target && (

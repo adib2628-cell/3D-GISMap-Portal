@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Viewer,
   UrlTemplateImageryProvider,
+  ImageryLayer,
   Rectangle,
   Cartesian3,
   Color,
@@ -32,12 +33,19 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js'
 import Gizmo3D from './Gizmo3D'
 import type {
+  BasemapStyle,
   EditorTool,
   FeatureSelection,
   GISLayer,
   Placed3DModel,
-  ScenePreset
+  ScenePreset,
+  StreetViewState
 } from '../types'
+
+const ARCGIS_HILLSHADE_URL =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}'
+const ARCGIS_IMAGERY_URL =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
 
 type Props = {
   files: File[]
@@ -49,6 +57,10 @@ type Props = {
   onUpdate3DModel: (id: string, patch: Partial<Placed3DModel>) => void
   activeTool: EditorTool
   scenePreset: ScenePreset
+  basemapEnabled: boolean
+  basemapStyle: BasemapStyle
+  streetView: StreetViewState
+  onUpdateStreetView: (patch: Partial<StreetViewState>) => void
   selectedFeature: FeatureSelection
   onSelectFeature: (selection: FeatureSelection) => void
   onTransformFeature: (
@@ -131,7 +143,6 @@ function parseObjStatsAndPositions(objText: string, mtlText?: string): {
         const vx = posAttr.getX(i)
         const vy = posAttr.getY(i) - baseY
         const vz = posAttr.getZ(i)
-        // Map OBJ (X, Y-up, Z) into ENU local metres (East=X, North=-Z, Up=Y)
         localPositions.push(vx, -vz, vy)
       }
 
@@ -317,6 +328,10 @@ export default function CesiumViewer({
   onUpdate3DModel,
   activeTool,
   scenePreset,
+  basemapEnabled,
+  basemapStyle,
+  streetView,
+  onUpdateStreetView,
   selectedFeature,
   onSelectFeature,
   onTransformFeature,
@@ -326,9 +341,11 @@ export default function CesiumViewer({
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null)
   const viewerRef = useRef<Viewer | null>(null)
+  const basemapLayerRef = useRef<ImageryLayer | null>(null)
   const [viewerInstance, setViewerInstance] = useState<Viewer | null>(null)
   const vectorDataSourceRef = useRef<CustomDataSource | null>(null)
   const modelDataSourceRef = useRef<CustomDataSource | null>(null)
+  const streetMarkerDsRef = useRef<CustomDataSource | null>(null)
   const objPrimitivesRef = useRef<Map<string, Primitive>>(new Map())
   const objectUrlsRef = useRef<string[]>([])
   const gizmoDraggingRef = useRef(false)
@@ -344,18 +361,22 @@ export default function CesiumViewer({
   } | null>(null)
 
   const activeToolRef = useRef(activeTool)
+  const streetViewRef = useRef(streetView)
   const onSelectFeatureRef = useRef(onSelectFeature)
   const onSelectModelRef = useRef(onSelectModel)
   const onTransformFeatureRef = useRef(onTransformFeature)
   const onUpdate3DModelRef = useRef(onUpdate3DModel)
   const onCreateFeatureAtRef = useRef(onCreateFeatureAt)
+  const onUpdateStreetViewRef = useRef(onUpdateStreetView)
 
   activeToolRef.current = activeTool
+  streetViewRef.current = streetView
   onSelectFeatureRef.current = onSelectFeature
   onSelectModelRef.current = onSelectModel
   onTransformFeatureRef.current = onTransformFeature
   onUpdate3DModelRef.current = onUpdate3DModel
   onCreateFeatureAtRef.current = onCreateFeatureAt
+  onUpdateStreetViewRef.current = onUpdateStreetView
 
   useEffect(() => {
     if (!hostRef.current) return
@@ -372,16 +393,19 @@ export default function CesiumViewer({
       selectionIndicator: true
     })
 
-    viewer.imageryLayers.addImageryProvider(
+    // Remove default imagery layer and mount ArcGIS World Hillshade as default basemap
+    viewer.imageryLayers.removeAll()
+    const hillshadeLayer = viewer.imageryLayers.addImageryProvider(
       new UrlTemplateImageryProvider({
-        url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-        subdomains: ['a', 'b', 'c'],
-        credit: '© OpenStreetMap contributors',
+        url: ARCGIS_HILLSHADE_URL,
+        credit: 'Esri World Hillshade',
         maximumLevel: 19
       })
     )
+    basemapLayerRef.current = hillshadeLayer
 
     viewer.scene.globe.depthTestAgainstTerrain = false
+    viewer.scene.globe.baseColor = Color.fromCssColorString('#1e293b')
     viewer.camera.setView({
       destination: Cartesian3.fromDegrees(101.505, 3.136, 2200),
       orientation: {
@@ -393,10 +417,13 @@ export default function CesiumViewer({
 
     const vectorDs = new CustomDataSource('arcgis-pro-3d-vectors')
     const modelDs = new CustomDataSource('arcgis-pro-3d-models')
+    const streetDs = new CustomDataSource('earth-pro-streetview-marker')
     viewer.dataSources.add(vectorDs)
     viewer.dataSources.add(modelDs)
+    viewer.dataSources.add(streetDs)
     vectorDataSourceRef.current = vectorDs
     modelDataSourceRef.current = modelDs
+    streetMarkerDsRef.current = streetDs
 
     const canvas = viewer.scene.canvas
 
@@ -420,6 +447,15 @@ export default function CesiumViewer({
       const picked = viewer.scene.pick({ x, y } as any)
 
       if (picked?.id?._gizmoMeta) return
+
+      // When Street View is active and Shift+Click is used, drop Street View camera at clicked ground location
+      if (streetViewRef.current.enabled && e.shiftKey) {
+        const hit = pickLonLatAtScreen(x, y)
+        if (hit) {
+          onUpdateStreetViewRef.current({ lon: hit.lon, lat: hit.lat })
+        }
+        return
+      }
 
       const tool = activeToolRef.current
 
@@ -529,7 +565,7 @@ export default function CesiumViewer({
 
     viewerRef.current = viewer
     setViewerInstance(viewer)
-    onStatus('3D Scene Editor ready · Native OBJ & XYZ Gizmo enabled')
+    onStatus('3D Scene ready · ArcGIS World Hillshade & Street View 3D enabled')
 
     return () => {
       canvas.removeEventListener('mousedown', handleMouseDown)
@@ -546,6 +582,67 @@ export default function CesiumViewer({
       objectUrlsRef.current = []
     }
   }, [onStatus])
+
+  // Switch basemap style (World Hillshade / World Imagery) & toggle On/Off cleanly
+  useEffect(() => {
+    const viewer = viewerRef.current
+    if (!viewer || viewer.isDestroyed()) return
+
+    if (basemapLayerRef.current) {
+      viewer.imageryLayers.remove(basemapLayerRef.current, true)
+      basemapLayerRef.current = null
+    }
+
+    if (!basemapEnabled) {
+      onStatus('Basemap OFF · Vector 3D, OBJ & DTM layers only')
+      return
+    }
+
+    const url = basemapStyle === 'world-imagery' ? ARCGIS_IMAGERY_URL : ARCGIS_HILLSHADE_URL
+    const credit = basemapStyle === 'world-imagery' ? 'Esri World Imagery' : 'Esri World Hillshade'
+    const layer = viewer.imageryLayers.addImageryProvider(
+      new UrlTemplateImageryProvider({
+        url,
+        credit,
+        maximumLevel: 19
+      }),
+      0
+    )
+    basemapLayerRef.current = layer
+    onStatus(`Basemap ON · ${credit}`)
+  }, [basemapEnabled, basemapStyle, onStatus])
+
+  // Apply Earth Pro-style 3D Street View camera position & orientation
+  useEffect(() => {
+    const viewer = viewerRef.current
+    const streetDs = streetMarkerDsRef.current
+    if (!viewer || viewer.isDestroyed() || !streetDs) return
+
+    streetDs.entities.removeAll()
+
+    if (!streetView.enabled) return
+
+    const pos = Cartesian3.fromDegrees(streetView.lon, streetView.lat, streetView.altitudeM)
+    viewer.camera.setView({
+      destination: pos,
+      orientation: {
+        heading: CesiumMath.toRadians(streetView.headingDeg),
+        pitch: CesiumMath.toRadians(streetView.pitchDeg),
+        roll: 0
+      }
+    })
+
+    streetDs.entities.add({
+      name: 'Street View Ground Anchor',
+      position: Cartesian3.fromDegrees(streetView.lon, streetView.lat, 2),
+      point: {
+        pixelSize: 12,
+        color: Color.fromCssColorString('#f97316'),
+        outlineColor: Color.WHITE,
+        outlineWidth: 2
+      }
+    })
+  }, [streetView])
 
   useEffect(() => {
     const viewer = viewerRef.current
@@ -643,13 +740,11 @@ export default function CesiumViewer({
     })
   }, [layers, selectedFeature])
 
-  // Render native OBJ meshes directly as CesiumJS Primitives + anchor markers (no GLB conversion)
   useEffect(() => {
     const viewer = viewerRef.current
     const ds = modelDataSourceRef.current
     if (!viewer || !ds) return
 
-    // Remove old OBJ primitives
     objPrimitivesRef.current.forEach((prim) => {
       if (!viewer.isDestroyed()) viewer.scene.primitives.remove(prim)
     })
@@ -710,7 +805,6 @@ export default function CesiumViewer({
         }
       }
 
-      // Anchor point for easy selection & picking in scene
       const anchorEnt = ds.entities.add({
         name: m.name,
         position: originCart,
@@ -725,18 +819,90 @@ export default function CesiumViewer({
     })
   }, [models3D, selectedModelId])
 
-  // Handle incoming GeoTIFF and native OBJ (+optional MTL) files without converting OBJ to GLB
   useEffect(() => {
     const viewer = viewerRef.current
     if (!viewer || files.length === 0) return
 
-    const objFile = files.find((item) => item.name.toLowerCase().endsWith('.obj'))
-    const mtlFile = files.find((item) => item.name.toLowerCase().endsWith('.mtl'))
-    const file = objFile || files[0]
     let cancelled = false
 
     const run = async () => {
       try {
+        const objFiles = files.filter((item) => item.name.toLowerCase().endsWith('.obj'))
+        const mtlFiles = files.filter((item) => item.name.toLowerCase().endsWith('.mtl'))
+        const otherFiles = files.filter(
+          (item) =>
+            !item.name.toLowerCase().endsWith('.obj') && !item.name.toLowerCase().endsWith('.mtl')
+        )
+
+        if (objFiles.length > 0) {
+          let totalVertices = 0
+          let lastId: string | null = null
+          let firstLon = 101.505
+          let firstLat = 3.138
+
+          for (let i = 0; i < objFiles.length; i++) {
+            if (cancelled) return
+            const objFile = objFiles[i]
+            const baseStem = objFile.name.replace(/\.obj$/i, '').toLowerCase()
+            const matchedMtl =
+              mtlFiles.find((m) => m.name.replace(/\.mtl$/i, '').toLowerCase() === baseStem) ||
+              (objFiles.length === 1 ? mtlFiles[0] : undefined)
+
+            onStatus(`Loading OBJ (${i + 1}/${objFiles.length}): ${objFile.name}…`)
+            const objText = await objFile.text()
+            const mtlText = matchedMtl ? await matchedMtl.text() : undefined
+            const stats = parseObjStatsAndPositions(objText, mtlText)
+            if (cancelled) return
+
+            const cols = Math.max(1, Math.ceil(Math.sqrt(objFiles.length)))
+            const row = Math.floor(i / cols)
+            const col = i % cols
+            const lon = Number((101.505 + col * 0.0012).toFixed(6))
+            const lat = Number((3.138 - row * 0.0012).toFixed(6))
+            if (i === 0) {
+              firstLon = lon
+              firstLat = lat
+            }
+
+            const id = `obj-native-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`
+            onAdd3DModel({
+              id,
+              name: objFile.name,
+              sourceName: objFile.name,
+              format: 'OBJ',
+              objText,
+              mtlText,
+              lon,
+              lat,
+              height: 0,
+              scale: 1,
+              headingDeg: 0,
+              pitchDeg: 0,
+              rollDeg: 0,
+              visible: true,
+              vertexCount: stats.vertexCount
+            })
+            totalVertices += stats.vertexCount
+            lastId = id
+          }
+
+          if (lastId && !cancelled) {
+            onSelectModel(lastId)
+            const viewAlt = objFiles.length > 1 ? Math.min(3500, 550 + objFiles.length * 140) : 450
+            viewer.camera.flyTo({
+              destination: Cartesian3.fromDegrees(firstLon, firstLat, viewAlt),
+              duration: 1.0
+            })
+            onStatus(
+              `Loaded ${objFiles.length} native OBJ file(s) (${totalVertices.toLocaleString()} vertices) · Format OBJ dikekalkan`
+            )
+          }
+          return
+        }
+
+        const file = otherFiles[0]
+        if (!file) return
+
         onStatus(`Loading ${file.name}…`)
         const name = file.name.toLowerCase()
 
@@ -747,38 +913,6 @@ export default function CesiumViewer({
           if (cancelled) return
           if (samples >= 3) await addOrthomosaic(viewer, file, onStatus)
           else await addElevationGeoTiff(viewer, file, onStatus)
-        } else if (name.endsWith('.obj')) {
-          const objText = await file.text()
-          const mtlText = mtlFile ? await mtlFile.text() : undefined
-          const stats = parseObjStatsAndPositions(objText, mtlText)
-          if (cancelled) return
-
-          const id = `obj-native-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-          onAdd3DModel({
-            id,
-            name: file.name,
-            sourceName: file.name,
-            format: 'OBJ',
-            objText,
-            mtlText,
-            lon: 101.505,
-            lat: 3.138,
-            height: 0,
-            scale: 1,
-            headingDeg: 0,
-            pitchDeg: 0,
-            rollDeg: 0,
-            visible: true,
-            vertexCount: stats.vertexCount
-          })
-          onSelectModel(id)
-          viewer.camera.flyTo({
-            destination: Cartesian3.fromDegrees(101.505, 3.138, 450),
-            duration: 1.0
-          })
-          onStatus(
-            `Native OBJ loaded (${stats.vertexCount.toLocaleString()} vertices) · Format OBJ dikekalkan`
-          )
         } else if (name.endsWith('.json') && file.size < 5_000_000) {
           const text = await file.text()
           const parsed = JSON.parse(text)

@@ -35,6 +35,17 @@ export type ViewLayoutMode = '2d' | '3d' | 'split'
 
 export type ScenePreset = '3d-scene' | 'orthomosaic' | 'terrain-dtm'
 
+export type BasemapStyle = 'world-hillshade' | 'world-imagery'
+
+export type StreetViewState = {
+  enabled: boolean
+  lon: number
+  lat: number
+  altitudeM: number
+  headingDeg: number
+  pitchDeg: number
+}
+
 export type FeatureSelection = {
   layerId: string
   featureIndex: number
