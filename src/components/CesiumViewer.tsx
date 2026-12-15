@@ -685,14 +685,12 @@ export default function CesiumViewer({
     if (!viewer || viewer.isDestroyed()) return
     if (performanceMode === 'performance') {
       viewer.resolutionScale = Math.min(window.devicePixelRatio || 1, 0.75)
-      viewer.scene.fxaa = false
       viewer.scene.fog.enabled = false
-      viewer.scene.skyAtmosphere.show = false
+      if (viewer.scene.skyAtmosphere) viewer.scene.skyAtmosphere.show = false
     } else {
       viewer.resolutionScale = Math.min(window.devicePixelRatio || 1, 1.0)
-      viewer.scene.fxaa = true
       viewer.scene.fog.enabled = true
-      viewer.scene.skyAtmosphere.show = true
+      if (viewer.scene.skyAtmosphere) viewer.scene.skyAtmosphere.show = true
     }
   }, [performanceMode])
 

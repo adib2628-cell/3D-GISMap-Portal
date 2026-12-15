@@ -9,7 +9,7 @@ import {
 import MapCanvas from './components/MapCanvas'
 import CesiumViewer from './components/CesiumViewer'
 import type {
-  BasemapStyle, EditorTool, FeatureSelection, GISLayer, OrthoOverlay, Placed3DModel, ScenePreset, StreetViewState, ViewLayoutMode
+  BasemapStyle, EditorTool, FeatureSelection, GISLayer, OrthoOverlay, PerformanceMode, Placed3DModel, ScenePreset, StreetViewState, ViewLayoutMode
 } from './types'
 import type { FeatureCollection } from 'geojson'
 import shp from 'shpjs'
