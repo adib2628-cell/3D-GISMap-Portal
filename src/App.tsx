@@ -1292,7 +1292,10 @@ export default function App() {
                       setSelectedModelId(null)
                     }}
                     onCreateFeature={handleCreateFeature}
-                  />
+                  
+                  basemapEnabled={basemapEnabled}
+                  basemapStyle={basemapStyle}
+                />
                   <div className="absolute top-2 left-2 z-[500] bg-slate-900/85 text-white text-[10px] px-2 py-0.5 rounded">
                     2D Map
                   </div>
@@ -1331,6 +1334,10 @@ export default function App() {
                     }
                     activeTool={activeTool}
                     scenePreset={scenePreset}
+                  basemapEnabled={basemapEnabled}
+                  basemapStyle={basemapStyle}
+                  streetView={streetView}
+                  onUpdateStreetView={patch => setStreetView(prev => ({ ...prev, ...patch }))}
                     selectedFeature={selectedFeature}
                     onSelectFeature={sel => {
                       setSelectedFeature(sel)
