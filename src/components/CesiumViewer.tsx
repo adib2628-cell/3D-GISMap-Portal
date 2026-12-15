@@ -19,16 +19,17 @@ import {
   PolygonHierarchy,
   HeightReference,
   Math as CesiumMath,
+  CustomDataSource,
+  Matrix4,
+  Quaternion,
   HeadingPitchRoll,
-  Transforms,
-  CustomDataSource
+  Transforms
 } from 'cesium'
 import 'cesium/Build/Cesium/Widgets/widgets.css'
 import { fromArrayBuffer } from 'geotiff'
 import proj4 from 'proj4'
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js'
-import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 import Gizmo3D from './Gizmo3D'
 import type {
   EditorTool,
@@ -73,14 +74,80 @@ function projectToLonLat(x: number, y: number, epsg?: number): [number, number] 
   return [x, y]
 }
 
-function countObjectVertices(obj: any): number {
-  let total = 0
-  obj.traverse((child: any) => {
+function parseObjStatsAndPositions(objText: string, mtlText?: string): {
+  vertexCount: number
+  localPositions: number[]
+  indices: number[]
+  colorHex: string
+} {
+  const loader = new OBJLoader()
+  let colorHex = '#38bdf8'
+
+  if (mtlText) {
+    const colorMatch = mtlText.match(/Kd\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)/i)
+    if (colorMatch) {
+      const r = Math.max(0, Math.min(255, Math.round(parseFloat(colorMatch[1]) * 255)))
+      const g = Math.max(0, Math.min(255, Math.round(parseFloat(colorMatch[2]) * 255)))
+      const b = Math.max(0, Math.min(255, Math.round(parseFloat(colorMatch[3]) * 255)))
+      colorHex = `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`
+    }
+    try {
+      const mtlLoader = new MTLLoader()
+      const materials = mtlLoader.parse(mtlText, '')
+      materials.preload()
+      loader.setMaterials(materials)
+    } catch {
+      // Ignore MTL parse warnings and keep OBJ geometry
+    }
+  }
+
+  const group = loader.parse(objText)
+  const localPositions: number[] = []
+  const indices: number[] = []
+  let vertexCount = 0
+  let minY = Infinity
+
+  group.traverse((child: any) => {
     if (child.isMesh && child.geometry?.attributes?.position) {
-      total += child.geometry.attributes.position.count || 0
+      const posAttr = child.geometry.attributes.position
+      const count = posAttr.count || 0
+      vertexCount += count
+      for (let i = 0; i < count; i++) {
+        const y = posAttr.getY(i)
+        if (Number.isFinite(y) && y < minY) minY = y
+      }
     }
   })
-  return total
+
+  const baseY = Number.isFinite(minY) ? minY : 0
+
+  group.traverse((child: any) => {
+    if (child.isMesh && child.geometry?.attributes?.position) {
+      const posAttr = child.geometry.attributes.position
+      const idxAttr = child.geometry.index
+      const baseVertexOffset = localPositions.length / 3
+
+      for (let i = 0; i < posAttr.count; i++) {
+        const vx = posAttr.getX(i)
+        const vy = posAttr.getY(i) - baseY
+        const vz = posAttr.getZ(i)
+        // Map OBJ (X, Y-up, Z) into ENU local metres (East=X, North=-Z, Up=Y)
+        localPositions.push(vx, -vz, vy)
+      }
+
+      if (idxAttr) {
+        for (let i = 0; i < idxAttr.count; i++) {
+          indices.push(baseVertexOffset + idxAttr.getX(i))
+        }
+      } else {
+        for (let i = 0; i < posAttr.count; i++) {
+          indices.push(baseVertexOffset + i)
+        }
+      }
+    }
+  })
+
+  return { vertexCount, localPositions, indices, colorHex }
 }
 
 async function addElevationGeoTiff(viewer: Viewer, file: File, onStatus: Props['onStatus']) {
@@ -262,6 +329,7 @@ export default function CesiumViewer({
   const [viewerInstance, setViewerInstance] = useState<Viewer | null>(null)
   const vectorDataSourceRef = useRef<CustomDataSource | null>(null)
   const modelDataSourceRef = useRef<CustomDataSource | null>(null)
+  const objPrimitivesRef = useRef<Map<string, Primitive>>(new Map())
   const objectUrlsRef = useRef<string[]>([])
   const gizmoDraggingRef = useRef(false)
 
@@ -351,7 +419,6 @@ export default function CesiumViewer({
       const y = e.clientY - rect.top
       const picked = viewer.scene.pick({ x, y } as any)
 
-      // Let Gizmo3D handle clicks on X/Y/Z/Center handles
       if (picked?.id?._gizmoMeta) return
 
       const tool = activeToolRef.current
@@ -365,7 +432,7 @@ export default function CesiumViewer({
       }
 
       const featMeta = picked?.id?._gisMeta
-      const modelMeta = picked?.id?._modelMeta
+      const modelMeta = picked?.id?._modelMeta || picked?.primitive?._modelMeta
 
       if (modelMeta && typeof modelMeta.modelId === 'string') {
         onSelectModelRef.current(modelMeta.modelId)
@@ -462,12 +529,16 @@ export default function CesiumViewer({
 
     viewerRef.current = viewer
     setViewerInstance(viewer)
-    onStatus('3D Scene Editor + XYZ Gizmo ready')
+    onStatus('3D Scene Editor ready · Native OBJ & XYZ Gizmo enabled')
 
     return () => {
       canvas.removeEventListener('mousedown', handleMouseDown)
       window.removeEventListener('mousemove', handleMouseMove)
       window.removeEventListener('mouseup', handleMouseUp)
+      objPrimitivesRef.current.forEach((p) => {
+        if (!viewer.isDestroyed()) viewer.scene.primitives.remove(p)
+      })
+      objPrimitivesRef.current.clear()
       viewer.destroy()
       viewerRef.current = null
       setViewerInstance(null)
@@ -488,11 +559,7 @@ export default function CesiumViewer({
   useEffect(() => {
     const viewer = viewerRef.current
     if (!viewer) return
-    if (scenePreset === 'terrain-dtm') {
-      viewer.scene.verticalExaggeration = 1.75
-    } else {
-      viewer.scene.verticalExaggeration = 1.0
-    }
+    viewer.scene.verticalExaggeration = scenePreset === 'terrain-dtm' ? 1.75 : 1.0
   }, [scenePreset])
 
   useEffect(() => {
@@ -576,37 +643,89 @@ export default function CesiumViewer({
     })
   }, [layers, selectedFeature])
 
+  // Render native OBJ meshes directly as CesiumJS Primitives + anchor markers (no GLB conversion)
   useEffect(() => {
+    const viewer = viewerRef.current
     const ds = modelDataSourceRef.current
-    if (!ds) return
+    if (!viewer || !ds) return
+
+    // Remove old OBJ primitives
+    objPrimitivesRef.current.forEach((prim) => {
+      if (!viewer.isDestroyed()) viewer.scene.primitives.remove(prim)
+    })
+    objPrimitivesRef.current.clear()
     ds.entities.removeAll()
 
     models3D.forEach((m) => {
       if (!m.visible) return
-      const pos = Cartesian3.fromDegrees(m.lon, m.lat, m.height)
+      const originCart = Cartesian3.fromDegrees(m.lon, m.lat, m.height)
+      const enuMatrix = Transforms.eastNorthUpToFixedFrame(originCart)
       const hpr = new HeadingPitchRoll(
         CesiumMath.toRadians(m.headingDeg),
         CesiumMath.toRadians(m.pitchDeg),
         CesiumMath.toRadians(m.rollDeg)
       )
-      const orientation = Transforms.headingPitchRollQuaternion(pos, hpr)
-      const isSel = selectedModelId === m.id
+      const rotQuat = Quaternion.fromHeadingPitchRoll(hpr)
+      const scaleVec = new Cartesian3(m.scale, m.scale, m.scale)
+      const localTransform = Matrix4.fromTranslationQuaternionRotationScale(
+        Cartesian3.ZERO,
+        rotQuat,
+        scaleVec
+      )
+      const modelMatrix = Matrix4.multiply(enuMatrix, localTransform, new Matrix4())
 
-      const ent = ds.entities.add({
+      if (m.format === 'OBJ' && m.objText) {
+        const parsed = parseObjStatsAndPositions(m.objText, m.mtlText)
+        if (parsed.localPositions.length >= 9 && parsed.indices.length >= 3) {
+          const isSel = selectedModelId === m.id
+          const geom = new Geometry({
+            attributes: new GeometryAttributes({
+              position: new GeometryAttribute({
+                componentDatatype: ComponentDatatype.DOUBLE,
+                componentsPerAttribute: 3,
+                values: new Float64Array(parsed.localPositions)
+              })
+            }),
+            indices: new Uint32Array(parsed.indices),
+            primitiveType: PrimitiveType.TRIANGLES,
+            boundingSphere: BoundingSphere.fromVertices(parsed.localPositions)
+          })
+
+          const prim = new Primitive({
+            geometryInstances: new GeometryInstance({
+              geometry: geom,
+              modelMatrix,
+              attributes: {
+                color: ColorGeometryInstanceAttribute.fromColor(
+                  Color.fromCssColorString(isSel ? '#f59e0b' : parsed.colorHex).withAlpha(0.9)
+                )
+              }
+            }),
+            appearance: new PerInstanceColorAppearance({ flat: true, translucent: true }),
+            asynchronous: false
+          })
+          ;(prim as any)._modelMeta = { modelId: m.id }
+          viewer.scene.primitives.add(prim)
+          objPrimitivesRef.current.set(m.id, prim)
+        }
+      }
+
+      // Anchor point for easy selection & picking in scene
+      const anchorEnt = ds.entities.add({
         name: m.name,
-        position: pos,
-        orientation,
-        model: {
-          uri: m.glbUrl,
-          scale: m.scale,
-          silhouetteColor: isSel ? Color.fromCssColorString('#f59e0b') : Color.TRANSPARENT,
-          silhouetteSize: isSel ? 3 : 0
+        position: originCart,
+        point: {
+          pixelSize: selectedModelId === m.id ? 14 : 10,
+          color: selectedModelId === m.id ? Color.fromCssColorString('#f59e0b') : Color.fromCssColorString('#38bdf8'),
+          outlineColor: Color.WHITE,
+          outlineWidth: 2
         }
       })
-      ;(ent as any)._modelMeta = { modelId: m.id }
+      ;(anchorEnt as any)._modelMeta = { modelId: m.id }
     })
   }, [models3D, selectedModelId])
 
+  // Handle incoming GeoTIFF and native OBJ (+optional MTL) files without converting OBJ to GLB
   useEffect(() => {
     const viewer = viewerRef.current
     if (!viewer || files.length === 0) return
@@ -618,7 +737,7 @@ export default function CesiumViewer({
 
     const run = async () => {
       try {
-        onStatus(`Processing ${file.name}…`)
+        onStatus(`Loading ${file.name}…`)
         const name = file.name.toLowerCase()
 
         if (name.endsWith('.tif') || name.endsWith('.tiff')) {
@@ -628,16 +747,20 @@ export default function CesiumViewer({
           if (cancelled) return
           if (samples >= 3) await addOrthomosaic(viewer, file, onStatus)
           else await addElevationGeoTiff(viewer, file, onStatus)
-        } else if (name.endsWith('.glb') || name.endsWith('.gltf')) {
-          const url = URL.createObjectURL(file)
-          objectUrlsRef.current.push(url)
+        } else if (name.endsWith('.obj')) {
+          const objText = await file.text()
+          const mtlText = mtlFile ? await mtlFile.text() : undefined
+          const stats = parseObjStatsAndPositions(objText, mtlText)
           if (cancelled) return
-          const id = `model-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+
+          const id = `obj-native-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
           onAdd3DModel({
             id,
             name: file.name,
             sourceName: file.name,
-            glbUrl: url,
+            format: 'OBJ',
+            objText,
+            mtlText,
             lon: 101.505,
             lat: 3.138,
             height: 0,
@@ -646,68 +769,15 @@ export default function CesiumViewer({
             pitchDeg: 0,
             rollDeg: 0,
             visible: true,
-            convertedFromObj: false
+            vertexCount: stats.vertexCount
           })
           onSelectModel(id)
           viewer.camera.flyTo({
-            destination: Cartesian3.fromDegrees(101.505, 3.138, 650),
-            duration: 1.1
-          })
-          onStatus(`Loaded 3D model: ${file.name}`)
-        } else if (name.endsWith('.obj')) {
-          onStatus(`Auto-converting OBJ → GLB: ${file.name}…`)
-          const objText = await file.text()
-          const loader = new OBJLoader()
-
-          if (mtlFile) {
-            try {
-              const mtlText = await mtlFile.text()
-              const mtlLoader = new MTLLoader()
-              const materials = mtlLoader.parse(mtlText, '')
-              materials.preload()
-              loader.setMaterials(materials)
-            } catch {
-              // Proceed with geometry conversion if MTL parsing has unsupported paths
-            }
-          }
-
-          const object = loader.parse(objText)
-          const vertexCount = countObjectVertices(object)
-          const exporter = new GLTFExporter()
-          const glb = (await exporter.parseAsync(object, {
-            binary: true,
-            onlyVisible: true
-          })) as ArrayBuffer
-          const convertedBlob = new Blob([glb], { type: 'model/gltf-binary' })
-          const convertedUrl = URL.createObjectURL(convertedBlob)
-          objectUrlsRef.current.push(convertedUrl)
-          if (cancelled) return
-
-          const baseName = file.name.replace(/\.obj$/i, '')
-          const id = `obj-glb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-          onAdd3DModel({
-            id,
-            name: `${baseName}.glb`,
-            sourceName: file.name,
-            glbUrl: convertedUrl,
-            lon: 101.505,
-            lat: 3.138,
-            height: 0,
-            scale: 1,
-            headingDeg: 0,
-            pitchDeg: 0,
-            rollDeg: 0,
-            visible: true,
-            convertedFromObj: true,
-            vertexCount
-          })
-          onSelectModel(id)
-          viewer.camera.flyTo({
-            destination: Cartesian3.fromDegrees(101.505, 3.138, 650),
-            duration: 1.1
+            destination: Cartesian3.fromDegrees(101.505, 3.138, 450),
+            duration: 1.0
           })
           onStatus(
-            `OBJ Auto-Converted to GLB (${vertexCount.toLocaleString()} vertices) · Ready to position, scale & rotate`
+            `Native OBJ loaded (${stats.vertexCount.toLocaleString()} vertices) · Format OBJ dikekalkan`
           )
         } else if (name.endsWith('.json') && file.size < 5_000_000) {
           const text = await file.text()
@@ -717,10 +787,10 @@ export default function CesiumViewer({
               '3D Tileset JSON perlu dihoskan bersama folder assets dan dimuatkan melalui URL.'
             )
           }
-          throw new Error('Untuk model 3D gunakan .glb, .gltf atau .obj (auto-convert).')
+          throw new Error('Gunakan format .obj (native) atau .tif/.tiff untuk 3D.')
         } else {
           throw new Error(
-            'Format 3D belum disokong. Gunakan .obj, .glb, .gltf atau .tif/.tiff.'
+            'Format 3D belum disokong. Gunakan .obj (format OBJ dikekalkan) atau .tif/.tiff.'
           )
         }
       } catch (error) {

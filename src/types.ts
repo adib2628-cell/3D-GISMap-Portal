@@ -2,7 +2,7 @@ import type { Feature, FeatureCollection, Geometry } from 'geojson'
 
 export type GISFeature = Feature<Geometry, Record<string, unknown>>
 
-export type LayerCategory = 'Vector 3D' | 'Raster / DTM' | '3D Mesh (GLB/OBJ)'
+export type LayerCategory = 'Vector 3D' | 'Raster / DTM' | '3D Mesh (OBJ/GLB)'
 
 export type GISLayer = {
   id: string
@@ -44,7 +44,10 @@ export type Placed3DModel = {
   id: string
   name: string
   sourceName: string
-  glbUrl: string
+  format: 'OBJ' | 'GLB' | 'GLTF'
+  objText?: string
+  mtlText?: string
+  modelUrl?: string
   lon: number
   lat: number
   height: number
@@ -53,6 +56,5 @@ export type Placed3DModel = {
   pitchDeg: number
   rollDeg: number
   visible: boolean
-  convertedFromObj: boolean
   vertexCount?: number
 }

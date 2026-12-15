@@ -575,12 +575,16 @@ export default function App() {
     setMessage(`Exported ${active.name} (.geojson)`)
   }
 
-  function downloadModelGlb(model: Placed3DModel) {
+  function downloadModelObj(model: Placed3DModel) {
+    if (!model.objText) return
+    const blob = new Blob([model.objText], { type: 'text/plain;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
-    a.href = model.glbUrl
-    a.download = model.name.toLowerCase().endsWith('.glb') ? model.name : `${model.name}.glb`
+    a.href = url
+    a.download = model.name.toLowerCase().endsWith('.obj') ? model.name : `${model.name}.obj`
     a.click()
-    setMessage(`Downloaded ${model.name}`)
+    URL.revokeObjectURL(url)
+    setMessage(`Exported ${model.name} (OBJ)`)
   }
 
   function searchCoordinates() {
@@ -631,7 +635,7 @@ export default function App() {
                 <span>DroneOps</span>
                 <span className="text-sky-300">GIS Pro</span>
                 <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                  <Sparkles size={9} /> OBJ→GLB Auto
+                  <Sparkles size={9} /> Native OBJ
                 </span>
               </div>
               <div className="text-[9px] text-slate-400 tracking-[.14em] uppercase">
@@ -692,7 +696,7 @@ export default function App() {
               className="ml-1 flex items-center gap-1.5 bg-[#0079c1] hover:bg-[#00639e] px-2.5 py-1.5 rounded text-[11px] font-semibold"
             >
               <Upload size={13} />
-              {viewMode === '2d' ? 'Add Data' : 'Add 3D / OBJ'}
+              {viewMode === '2d' ? 'Add Data' : 'Add OBJ / 3D'}
             </button>
             <input
               ref={inputRef}
@@ -932,7 +936,7 @@ export default function App() {
                         <span className="text-xs font-semibold text-slate-800 truncate">{m.name}</span>
                         {m.convertedFromObj && (
                           <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-semibold">
-                            OBJ→GLB
+                            OBJ
                           </span>
                         )}
                       </div>
@@ -1285,12 +1289,12 @@ export default function App() {
                 {selectedModel && (
                   <div className="p-2.5 rounded bg-white border border-amber-300 space-y-2.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-bold uppercase text-amber-800">3D Mesh / Converted GLB</span>
+                      <span className="text-[10px] font-bold uppercase text-amber-800">3D Mesh (Native OBJ)</span>
                       <button
-                        onClick={() => downloadModelGlb(selectedModel)}
+                        onClick={() => downloadModelObj(selectedModel)}
                         className="text-[10px] bg-sky-700 text-white px-2 py-0.5 rounded flex items-center gap-1"
                       >
-                        <Download size={10} /> GLB
+                        <Download size={10} /> OBJ
                       </button>
                     </div>
                     <div className="font-semibold text-slate-800">{selectedModel.name}</div>
