@@ -986,6 +986,19 @@ export default function CesiumViewer({
         )
 
         if (objFiles.length > 0) {
+          const imgFiles = files.filter((item) => {
+            const n = item.name.toLowerCase()
+            return (
+              /\.(png|jpg|jpeg|webp)$/i.test(n) ||
+              (!n.endsWith('.obj') &&
+                !n.endsWith('.mtl') &&
+                !n.endsWith('.tif') &&
+                !n.endsWith('.tiff') &&
+                !n.endsWith('.json') &&
+                item.type.startsWith('image/')) ||
+              (!n.includes('.') && n.length > 0)
+            )
+          })
           let totalVertices = 0
           let lastId: string | null = null
           let firstLon = 101.505
@@ -1002,9 +1015,6 @@ export default function CesiumViewer({
             onStatus(`Loading OBJ (${i + 1}/${objFiles.length}): ${objFile.name}…`)
             const objText = await objFile.text()
             const mtlText = matchedMtl ? await matchedMtl.text() : undefined
-            const imgFiles = files.filter((item) =>
-              /\.(png|jpg|jpeg|webp)$/i.test(item.name)
-            )
             let texHex: string | undefined
             if (mtlText && imgFiles.length > 0) {
               const mapMatch = mtlText.match(/map_Kd\s+(.+)/i)
