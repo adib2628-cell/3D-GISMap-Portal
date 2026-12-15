@@ -1,12 +1,20 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
-import { Map, Layers3, Table2, BarChart3, Upload, Search, Ruler, Eye, EyeOff, Trash2, MapPin, ChevronDown, Menu, Plane, FileUp, Globe2, Box } from 'lucide-react'
+import {
+  Map, Layers3, Table2, BarChart3, Upload, Search, Ruler, Eye, EyeOff,
+  Trash2, MapPin, ChevronDown, Menu, Plane, FileUp, Globe2, Box,
+  MousePointer, Move, Maximize2, RotateCw, ArrowUpFromLine, PlusCircle,
+  Sliders, Undo2, Redo2, Columns2, Compass, Lock, Unlock, Download,
+  FolderPlus, CheckCircle2, X, Sparkles
+} from 'lucide-react'
 import MapCanvas from './components/MapCanvas'
 import CesiumViewer from './components/CesiumViewer'
-import type { GISLayer } from './types'
+import type {
+  EditorTool, FeatureSelection, GISLayer, Placed3DModel, ScenePreset, ViewLayoutMode
+} from './types'
 import type { FeatureCollection } from 'geojson'
 import shp from 'shpjs'
 
-const palette = ['#e07b39', '#2587c8', '#3b9b75', '#9a72c7', '#d3a52f']
+const palette = ['#e07b39', '#0079c1', '#10b981', '#8b5cf6', '#eab308', '#ec4899']
 
 type JsonFeature = {
   type: 'Feature'
@@ -15,10 +23,9 @@ type JsonFeature = {
 }
 
 function toWgs84(x: number, y: number, wkid?: number): [number, number] {
-  // GeoJSON uses longitude, latitude. Convert common Web Mercator coordinates.
   if (wkid === 3857 || wkid === 102100 || wkid === 102113) {
     const longitude = (x / 20037508.34) * 180
-    const latitude = (Math.atan(Math.exp((y / 20037508.34) * Math.PI)) * 360 / Math.PI) - 90
+    const latitude = ((Math.atan(Math.exp((y / 20037508.34) * Math.PI)) * 360) / Math.PI) - 90
     return [longitude, latitude]
   }
   return [x, y]
@@ -39,9 +46,10 @@ function arcGisGeometryToGeoJson(geometry: any, wkid?: number): any {
       : { type: 'MultiLineString', coordinates: paths }
   }
   if (Array.isArray(geometry.rings)) {
-    // Preserve rings as a Polygon. For complex islands/holes, use a GIS conversion
-    // service before relying on topology-sensitive analysis.
-    return { type: 'Polygon', coordinates: geometry.rings.map((ring: number[][]) => ring.map(p => toWgs84(p[0], p[1], wkid))) }
+    return {
+      type: 'Polygon',
+      coordinates: geometry.rings.map((ring: number[][]) => ring.map(p => toWgs84(p[0], p[1], wkid)))
+    }
   }
   return null
 }
@@ -59,8 +67,10 @@ function normalizeJsonToFeatureCollection(input: any): FeatureCollection {
     return { type: 'FeatureCollection', features: [input] } as FeatureCollection
   }
 
-  // A standalone GeoJSON geometry can be wrapped as a feature.
-  const geoJsonGeometryTypes = ['Point', 'MultiPoint', 'LineString', 'MultiLineString', 'Polygon', 'MultiPolygon', 'GeometryCollection']
+  const geoJsonGeometryTypes = [
+    'Point', 'MultiPoint', 'LineString', 'MultiLineString',
+    'Polygon', 'MultiPolygon', 'GeometryCollection'
+  ]
   if (geoJsonGeometryTypes.includes(input.type)) {
     return {
       type: 'FeatureCollection',
@@ -68,73 +78,447 @@ function normalizeJsonToFeatureCollection(input: any): FeatureCollection {
     } as FeatureCollection
   }
 
-  // ArcGIS REST FeatureSet / exported Esri JSON.
   if (Array.isArray(input.features)) {
     const wkid = input.spatialReference?.latestWkid ?? input.spatialReference?.wkid
-    const features: JsonFeature[] = input.features.map((item: any) => {
-      // Some exporters put GeoJSON Features inside a generic "features" array.
-      if (item?.type === 'Feature') return item as JsonFeature
-      const geometry = arcGisGeometryToGeoJson(item?.geometry, wkid)
-      if (!geometry) return null
-      return {
-        type: 'Feature',
-        properties: item.attributes && typeof item.attributes === 'object' ? item.attributes : (item.properties || {}),
-        geometry
-      }
-    }).filter(Boolean) as JsonFeature[]
+    const features: JsonFeature[] = input.features
+      .map((item: any) => {
+        if (item?.type === 'Feature') return item as JsonFeature
+        const geometry = arcGisGeometryToGeoJson(item?.geometry, wkid)
+        if (!geometry) return null
+        return {
+          type: 'Feature',
+          properties:
+            item.attributes && typeof item.attributes === 'object'
+              ? item.attributes
+              : item.properties || {},
+          geometry
+        }
+      })
+      .filter(Boolean) as JsonFeature[]
 
     if (features.length === 0) {
-      throw new Error('JSON mempunyai medan "features", tetapi tiada geometri yang boleh dipaparkan. Semak geometry, x/y, paths atau rings.')
+      throw new Error(
+        'JSON mempunyai medan "features", tetapi tiada geometri yang boleh dipaparkan. Semak geometry, x/y, paths atau rings.'
+      )
     }
     return { type: 'FeatureCollection', features } as FeatureCollection
   }
 
-  // JSON array containing GeoJSON Features or ArcGIS feature records.
   if (Array.isArray(input)) {
     return normalizeJsonToFeatureCollection({ features: input })
   }
 
-  // Common wrappers used by some exports.
   for (const key of ['featureCollection', 'FeatureCollection', 'geojson', 'data']) {
     if (input[key] && typeof input[key] === 'object') {
-      try { return normalizeJsonToFeatureCollection(input[key]) } catch { /* try next wrapper */ }
+      try {
+        return normalizeJsonToFeatureCollection(input[key])
+      } catch {
+        /* try next wrapper */
+      }
     }
   }
 
-  throw new Error('Format .json tidak dikenali. Sokongan: GeoJSON FeatureCollection/Feature/Geometry atau ArcGIS FeatureSet. JSON biasa tanpa koordinat/geometri tidak boleh dipaparkan pada peta.')
+  throw new Error(
+    'Format .json tidak dikenali. Sokongan: GeoJSON FeatureCollection/Feature/Geometry atau ArcGIS FeatureSet.'
+  )
 }
-const demo: GISLayer[] = [{
-  id: 'demo-flight', name: 'Demo Drone Survey', visible: true, color: palette[0],
-  data: { type: 'FeatureCollection', features: [
-    { type: 'Feature', properties: { site: 'Survey Area A', flight_id: 'FL-001', date: '2026-12-10', status: 'Processed', area_ha: 12.6 }, geometry: { type: 'Polygon', coordinates: [[[101.48,3.12],[101.53,3.12],[101.53,3.16],[101.48,3.16],[101.48,3.12]]] } },
-    { type: 'Feature', properties: { site: 'Control Point 01', flight_id: 'GCP-001', accuracy: '0.025 m', status: 'Verified' }, geometry: { type: 'Point', coordinates: [101.505,3.14] } },
-    { type: 'Feature', properties: { site: 'Flight Path 01', flight_id: 'FP-001', date: '2026-12-10' }, geometry: { type: 'LineString', coordinates: [[101.47,3.11],[101.49,3.15],[101.52,3.13],[101.54,3.17]] } }
-  ] }
-}]
 
+function transformGeometry(geom: any, dLon: number, dLat: number, scaleFactor = 1, rotDeg = 0): any {
+  if (!geom) return geom
+  const rad = (rotDeg * Math.PI) / 180
+  const cos = Math.cos(rad)
+  const sin = Math.sin(rad)
+
+  const mapPt = (pt: number[], center?: [number, number]): number[] => {
+    let x = pt[0]
+    let y = pt[1]
+    if (center && (scaleFactor !== 1 || rotDeg !== 0)) {
+      const dx = (x - center[0]) * scaleFactor
+      const dy = (y - center[1]) * scaleFactor
+      x = center[0] + dx * cos - dy * sin
+      y = center[1] + dx * sin + dy * cos
+    }
+    return [Number((x + dLon).toFixed(7)), Number((y + dLat).toFixed(7)), ...pt.slice(2)]
+  }
+
+  if (geom.type === 'Point') {
+    return { ...geom, coordinates: mapPt(geom.coordinates) }
+  }
+  if (geom.type === 'LineString') {
+    const coords = geom.coordinates || []
+    const cx = coords.reduce((s: number, c: number[]) => s + c[0], 0) / Math.max(1, coords.length)
+    const cy = coords.reduce((s: number, c: number[]) => s + c[1], 0) / Math.max(1, coords.length)
+    return { ...geom, coordinates: coords.map((c: number[]) => mapPt(c, [cx, cy])) }
+  }
+  if (geom.type === 'Polygon') {
+    const ring = (geom.coordinates?.[0] || []) as number[][]
+    const cx = ring.reduce((s, c) => s + c[0], 0) / Math.max(1, ring.length)
+    const cy = ring.reduce((s, c) => s + c[1], 0) / Math.max(1, ring.length)
+    return {
+      ...geom,
+      coordinates: (geom.coordinates || []).map((r: number[][]) => r.map(c => mapPt(c, [cx, cy])))
+    }
+  }
+  return geom
+}
+
+const initialLayers: GISLayer[] = [
+  {
+    id: 'survey-blocks-3d',
+    name: '3D Survey & Structures',
+    visible: true,
+    color: '#e07b39',
+    opacity: 0.76,
+    extrusionHeight: 45,
+    elevationOffset: 0,
+    scale3D: 1,
+    rotationZ: 0,
+    locked: false,
+    category: 'Vector 3D',
+    sourceFormat: 'GeoJSON',
+    data: {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: {
+            site: 'Sector A Orthomosaic Block',
+            flight_id: 'FL-2026-01',
+            status: 'Extruded 3D',
+            height_m: 45,
+            area_ha: 14.2
+          },
+          geometry: {
+            type: 'Polygon',
+            coordinates: [
+              [
+                [101.499, 3.135],
+                [101.505, 3.135],
+                [101.505, 3.141],
+                [101.499, 3.141],
+                [101.499, 3.135]
+              ]
+            ]
+          }
+        },
+        {
+          type: 'Feature',
+          properties: {
+            site: 'Telemetry Mast B',
+            flight_id: 'STR-02',
+            status: 'Inspection',
+            height_m: 85,
+            area_ha: 3.1
+          },
+          geometry: {
+            type: 'Polygon',
+            coordinates: [
+              [
+                [101.5065, 3.1365],
+                [101.5115, 3.1365],
+                [101.5115, 3.142],
+                [101.5065, 3.142],
+                [101.5065, 3.1365]
+              ]
+            ]
+          }
+        },
+        {
+          type: 'Feature',
+          properties: {
+            site: 'RTK Ground Control 01',
+            flight_id: 'GCP-01',
+            accuracy: '0.018 m',
+            status: 'Verified',
+            height_m: 20
+          },
+          geometry: { type: 'Point', coordinates: [101.505, 3.139] }
+        },
+        {
+          type: 'Feature',
+          properties: {
+            site: 'Autonomous Corridor Alpha',
+            flight_id: 'FP-101',
+            altitude_agl: '95 m',
+            height_m: 35
+          },
+          geometry: {
+            type: 'LineString',
+            coordinates: [
+              [101.496, 3.133],
+              [101.502, 3.138],
+              [101.508, 3.135],
+              [101.514, 3.143]
+            ]
+          }
+        }
+      ]
+    }
+  }
+]
 
 export default function App() {
-  const [layers, setLayers] = useState<GISLayer[]>(demo)
-  const [activeTab, setActiveTab] = useState<'layers'|'table'|'analytics'>('layers')
+  const [layers, setLayers] = useState<GISLayer[]>(initialLayers)
+  const [undoStack, setUndoStack] = useState<GISLayer[][]>([])
+  const [redoStack, setRedoStack] = useState<GISLayer[][]>([])
+
+  const [models3D, setModels3D] = useState<Placed3DModel[]>([])
+  const [selectedModelId, setSelectedModelId] = useState<string | null>(null)
+
+  const [activeTab, setActiveTab] = useState<'layers' | 'table' | 'analytics'>('layers')
+  const [rightPaneOpen, setRightPaneOpen] = useState(true)
+  const [rightTab, setRightTab] = useState<'modify' | 'symbology'>('modify')
+  const [activeTool, setActiveTool] = useState<EditorTool>('select')
+  const [viewMode, setViewMode] = useState<ViewLayoutMode>('3d')
+  const [scenePreset, setScenePreset] = useState<ScenePreset>('3d-scene')
+  const [selectedFeature, setSelectedFeature] = useState<FeatureSelection>({
+    layerId: 'survey-blocks-3d',
+    featureIndex: 0
+  })
+
+  // Draft vertices when creating LineString or Polygon on 3D globe
+  const [draftCoords, setDraftCoords] = useState<[number, number][]>([])
+  const [newAttrKey, setNewAttrKey] = useState('')
+  const [newAttrVal, setNewAttrVal] = useState('')
+
   const [query, setQuery] = useState('')
   const [target, setTarget] = useState<[number, number] | null>(null)
-  const [message, setMessage] = useState('Ready · OpenStreetMap')
-  const [selectedLayer, setSelectedLayer] = useState('demo-flight')
+  const [focusTarget, setFocusTarget] = useState<{ lon: number; lat: number; alt?: number; seq: number } | null>(null)
+  const [message, setMessage] = useState('Ready · ArcGIS Pro 3D Scene & Layer Editor')
+  const [selectedLayer, setSelectedLayer] = useState('survey-blocks-3d')
   const [mobileMenu, setMobileMenu] = useState(false)
-  const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d')
   const [assetFiles, setAssetFiles] = useState<File[]>([])
+
   const assetInputRef = useRef<HTMLInputElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+
+  const commitLayers = useCallback((updater: (prev: GISLayer[]) => GISLayer[]) => {
+    setLayers(prev => {
+      const next = updater(prev)
+      setUndoStack(u => [...u.slice(-39), prev])
+      setRedoStack([])
+      return next
+    })
+  }, [])
+
+  const handleUndo = useCallback(() => {
+    setUndoStack(u => {
+      if (u.length === 0) return u
+      const prevState = u[u.length - 1]
+      setLayers(curr => {
+        setRedoStack(r => [...r, curr])
+        return prevState
+      })
+      setMessage('Undo applied')
+      return u.slice(0, -1)
+    })
+  }, [])
+
+  const handleRedo = useCallback(() => {
+    setRedoStack(r => {
+      if (r.length === 0) return r
+      const nextState = r[r.length - 1]
+      setLayers(curr => {
+        setUndoStack(u => [...u, curr])
+        return nextState
+      })
+      setMessage('Redo applied')
+      return r.slice(0, -1)
+    })
+  }, [])
+
   const active = layers.find(l => l.id === selectedLayer) || layers[0]
   const features = active?.data.features || []
   const totalFeatures = layers.reduce((n, l) => n + l.data.features.length, 0)
-  const geometryCounts = useMemo(() => layers.flatMap(l => l.data.features).reduce((a, f) => { const k = f.geometry?.type || 'Unknown'; a[k] = (a[k] || 0) + 1; return a }, {} as Record<string, number>), [layers])
 
-  const addData = useCallback((name: string, data: FeatureCollection) => {
-    const layer: GISLayer = { id: `${Date.now()}-${Math.random()}`, name, data, visible: true, color: palette[layers.length % palette.length] }
-    setLayers(old => [...old, layer]); setSelectedLayer(layer.id); setActiveTab('layers')
-    setMessage(`Loaded ${data.features.length} features from ${name}`)
-  }, [layers.length])
+  const geometryCounts = useMemo(
+    () =>
+      layers
+        .flatMap(l => l.data.features)
+        .reduce((acc, f) => {
+          const k = f.geometry?.type || 'Unknown'
+          acc[k] = (acc[k] || 0) + 1
+          return acc
+        }, {} as Record<string, number>),
+    [layers]
+  )
+
+  const selectedFeatObj = useMemo(() => {
+    if (!selectedFeature) return null
+    const lyr = layers.find(l => l.id === selectedFeature.layerId)
+    if (!lyr) return null
+    const feat = lyr.data.features[selectedFeature.featureIndex]
+    if (!feat) return null
+    return { layer: lyr, feature: feat, index: selectedFeature.featureIndex }
+  }, [layers, selectedFeature])
+
+  const selectedModel = useMemo(
+    () => models3D.find(m => m.id === selectedModelId) || null,
+    [models3D, selectedModelId]
+  )
+
+  const handleTransformFeature = useCallback(
+    (
+      layerId: string,
+      featureIndex: number,
+      delta: { dLon?: number; dLat?: number; dExtrude?: number; dScale?: number; dRotate?: number }
+    ) => {
+      setLayers(prev =>
+        prev.map(lyr => {
+          if (lyr.id !== layerId || lyr.locked) return lyr
+          const nextFeatures = lyr.data.features.map((feat, idx) => {
+            if (idx !== featureIndex) return feat
+            const props = { ...(feat.properties || {}) }
+            const currH =
+              typeof props.height_m === 'number'
+                ? props.height_m
+                : typeof props.extrude === 'number'
+                  ? props.extrude
+                  : lyr.extrusionHeight ?? 30
+            const nextH = Math.max(1, Number((currH + (delta.dExtrude || 0)).toFixed(1)))
+            if (typeof delta.dExtrude === 'number') {
+              props.height_m = nextH
+            }
+            const nextGeom = transformGeometry(
+              feat.geometry,
+              delta.dLon || 0,
+              delta.dLat || 0,
+              1 + (delta.dScale || 0),
+              delta.dRotate || 0
+            )
+            return { ...feat, properties: props, geometry: nextGeom }
+          })
+          return { ...lyr, data: { ...lyr.data, features: nextFeatures } }
+        })
+      )
+    },
+    []
+  )
+
+  const handleCreateFeature = useCallback(
+    (geometry: any) => {
+      const targetLayerId = selectedLayer || layers[0]?.id
+      if (!targetLayerId) return
+      commitLayers(prev =>
+        prev.map(lyr => {
+          if (lyr.id !== targetLayerId || lyr.locked) return lyr
+          const newFeat = {
+            type: 'Feature' as const,
+            properties: {
+              site: `${geometry.type} #${lyr.data.features.length + 1}`,
+              height_m: lyr.extrusionHeight ?? 35,
+              status: 'Created in Editor'
+            },
+            geometry
+          }
+          const nextFeatures = [...lyr.data.features, newFeat]
+          setSelectedFeature({ layerId: lyr.id, featureIndex: nextFeatures.length - 1 })
+          return { ...lyr, data: { ...lyr.data, features: nextFeatures } }
+        })
+      )
+    },
+    [commitLayers, layers, selectedLayer]
+  )
+
+  const handleCreateFeatureAt3D = useCallback(
+    (lon: number, lat: number, finishSketch = false) => {
+      if (activeTool === 'create-point') {
+        handleCreateFeature({ type: 'Point', coordinates: [lon, lat] })
+        setMessage(`Placed 3D Point at ${lat.toFixed(5)}, ${lon.toFixed(5)}`)
+        return
+      }
+
+      if (activeTool === 'create-line') {
+        setDraftCoords(prev => {
+          const next = [...prev, [lon, lat] as [number, number]]
+          if (finishSketch && next.length >= 2) {
+            handleCreateFeature({ type: 'LineString', coordinates: next })
+            setMessage(`Created 3D LineString with ${next.length} vertices`)
+            return []
+          }
+          setMessage(`Line sketch: ${next.length} pts (click "Finish Sketch" or double-click)`)
+          return next
+        })
+        return
+      }
+
+      if (activeTool === 'create-polygon') {
+        setDraftCoords(prev => {
+          const next = [...prev, [lon, lat] as [number, number]]
+          if (finishSketch && next.length >= 3) {
+            const ring = [...next, next[0]]
+            handleCreateFeature({ type: 'Polygon', coordinates: [ring] })
+            setMessage(`Created 3D Polygon with ${next.length} vertices`)
+            return []
+          }
+          setMessage(`Polygon sketch: ${next.length} pts (need ≥3, click "Finish Sketch" or double-click)`)
+          return next
+        })
+      }
+    },
+    [activeTool, handleCreateFeature]
+  )
+
+  const finishDraftSketch = useCallback(() => {
+    if (activeTool === 'create-line' && draftCoords.length >= 2) {
+      handleCreateFeature({ type: 'LineString', coordinates: draftCoords })
+      setDraftCoords([])
+      setMessage('Finished 3D LineString sketch')
+    } else if (activeTool === 'create-polygon' && draftCoords.length >= 3) {
+      const ring = [...draftCoords, draftCoords[0]]
+      handleCreateFeature({ type: 'Polygon', coordinates: [ring] })
+      setDraftCoords([])
+      setMessage('Finished 3D Polygon sketch')
+    }
+  }, [activeTool, draftCoords, handleCreateFeature])
+
+  const addNewLayer = useCallback(() => {
+    const idx = layers.length + 1
+    const newLayer: GISLayer = {
+      id: `layer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: `3D Feature Layer ${idx}`,
+      visible: true,
+      color: palette[layers.length % palette.length],
+      opacity: 0.75,
+      extrusionHeight: 40,
+      elevationOffset: 0,
+      scale3D: 1,
+      rotationZ: 0,
+      locked: false,
+      category: 'Vector 3D',
+      sourceFormat: 'Editable Layer',
+      data: { type: 'FeatureCollection', features: [] }
+    }
+    commitLayers(prev => [...prev, newLayer])
+    setSelectedLayer(newLayer.id)
+    setActiveTab('layers')
+    setMessage(`Created new layer: ${newLayer.name}`)
+  }, [commitLayers, layers.length])
+
+  const addData = useCallback(
+    (name: string, data: FeatureCollection, sourceFormat = 'GeoJSON') => {
+      const layer: GISLayer = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        data,
+        visible: true,
+        color: palette[layers.length % palette.length],
+        opacity: 0.75,
+        extrusionHeight: 40,
+        elevationOffset: 0,
+        scale3D: 1,
+        rotationZ: 0,
+        locked: false,
+        category: 'Vector 3D',
+        sourceFormat
+      }
+      commitLayers(old => [...old, layer])
+      setSelectedLayer(layer.id)
+      setActiveTab('layers')
+      setMessage(`Loaded ${data.features.length} features from ${name}`)
+    },
+    [commitLayers, layers.length]
+  )
 
   async function handleUpload(file?: File) {
     if (!file) return
@@ -147,16 +531,18 @@ export default function App() {
         let loaded = 0
         collections.forEach((fc: any, i: number) => {
           if (fc?.type === 'FeatureCollection' && Array.isArray(fc.features)) {
-            addData(collections.length > 1 ? `${file.name} · ${i + 1}` : file.name, fc)
+            addData(collections.length > 1 ? `${file.name} · ${i + 1}` : file.name, fc, 'Shapefile ZIP')
             loaded += fc.features.length
           }
         })
-        if (!loaded) throw new Error('Shapefile ZIP berjaya dibaca tetapi tiada feature ditemui. Pastikan ZIP mengandungi .shp, .shx dan .dbf.')
+        if (!loaded) {
+          throw new Error('Shapefile ZIP berjaya dibaca tetapi tiada feature ditemui. Pastikan ZIP mengandungi .shp, .shx dan .dbf.')
+        }
         return
       }
 
       if (lowerName.endsWith('.geojson') || lowerName.endsWith('.json')) {
-        const text = (await file.text()).replace(/^\uFEFF/, '').trim()
+        const text = (await file.text()).replace(/^﻿/, '').trim()
         if (!text) throw new Error('Fail JSON kosong.')
         let parsed: any
         try {
@@ -165,78 +551,1140 @@ export default function App() {
           throw new Error('JSON tidak sah. Semak sintaks fail atau eksport semula sebagai GeoJSON / Esri JSON.')
         }
         const collection = normalizeJsonToFeatureCollection(parsed)
-        addData(file.name, collection)
+        addData(file.name, collection, 'GeoJSON / JSON')
         return
       }
 
       throw new Error('Format belum disokong. Gunakan Shapefile ZIP (.zip), GeoJSON (.geojson) atau JSON spatial (.json).')
     } catch (e) {
-      setMessage(e instanceof Error ? e.message : 'Tidak dapat membaca fail. Semak format dan kandungan fail.')
+      setMessage(e instanceof Error ? e.message : 'Tidak dapat membaca fail.')
     } finally {
       if (inputRef.current) inputRef.current.value = ''
     }
   }
 
-  function searchCoordinates() {
-    const parts = query.split(/[,\s]+/).map(Number)
-    if (parts.length < 2 || parts.some(n => !Number.isFinite(n))) { setMessage('Enter coordinates as latitude, longitude (e.g. 3.1390, 101.6869).'); return }
-    const [lat, lng] = parts
-    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) { setMessage('Coordinates are outside valid latitude/longitude ranges.'); return }
-    setTarget([lat, lng]); setMessage(`Located ${lat.toFixed(5)}, ${lng.toFixed(5)}`)
+  function exportGeoJson() {
+    if (!active) return
+    const blob = new Blob([JSON.stringify(active.data, null, 2)], { type: 'application/geo+json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${active.name.replace(/\s+/g, '_')}.geojson`
+    a.click()
+    URL.revokeObjectURL(url)
+    setMessage(`Exported ${active.name} (.geojson)`)
   }
 
-  return <div className="h-screen min-h-[680px] flex flex-col bg-[#f3f6f9]">
-    <header className="h-[58px] bg-[#202b36] text-white flex items-center justify-between px-4 shadow z-[1000]">
-      <div className="flex items-center gap-3"><button className="lg:hidden" onClick={() => setMobileMenu(!mobileMenu)}><Menu size={20}/></button><div className="w-8 h-8 rounded bg-[#2f80b7] grid place-items-center"><Plane size={18}/></div><div><div className="font-semibold text-[15px] tracking-wide">DroneOps <span className="text-sky-300">GIS</span></div><div className="text-[10px] text-slate-400 tracking-[.16em]">WEB MAPPING WORKSPACE</div></div></div>
-      <div className="hidden md:flex items-center gap-2 text-xs text-slate-300"><span className="w-2 h-2 rounded-full bg-emerald-400"></span> Local workspace <span className="mx-2 text-slate-600">|</span> EPSG:4326</div>
-      <button onClick={() => (viewMode === '3d' ? assetInputRef.current : inputRef.current)?.click()} className="flex items-center gap-2 bg-[#2f80b7] hover:bg-[#246b9a] px-3 py-2 rounded text-xs font-semibold"><Upload size={15}/> {viewMode === '3d' ? 'Add 3D asset' : 'Add data'}</button>
-      <input ref={inputRef} type="file" accept=".zip,.geojson,.json" className="hidden" onChange={e => handleUpload(e.target.files?.[0])}/>
-      <input ref={assetInputRef} type="file" accept=".tif,.tiff,.glb,.gltf,.obj,.mtl,.png,.jpg,.jpeg" multiple className="hidden" onChange={e => setAssetFiles(Array.from(e.target.files || []))}/>
-    </header>
-    <div className="flex flex-1 min-h-0 relative">
-      <aside className={`${mobileMenu ? 'flex' : 'hidden'} lg:flex w-[270px] shrink-0 bg-white border-r border-slate-200 flex-col z-[900] absolute lg:relative inset-y-0 left-0 shadow-lg lg:shadow-none`}>
-        <div className="grid grid-cols-3 border-b border-slate-200">
-          {([{id:'layers',label:'Layers',icon:Layers3},{id:'table',label:'Table',icon:Table2},{id:'analytics',label:'Stats',icon:BarChart3}] as const).map(t => <button key={t.id} onClick={() => {setActiveTab(t.id);setMobileMenu(false)}} className={`py-3 text-[11px] flex flex-col items-center gap-1 ${activeTab===t.id?'text-[#287fb5] border-b-2 border-[#287fb5] font-semibold':'text-slate-500'}`}><t.icon size={17}/>{t.label}</button>)}
-        </div>
-        {activeTab === 'layers' && <div className="p-3 flex-1 overflow-auto">
-          <div className="flex items-center justify-between mb-3"><span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Map contents</span><span className="text-[10px] bg-slate-100 px-2 py-1 rounded">{layers.length} layers</span></div>
-          {layers.map(layer => <div key={layer.id} className={`p-2.5 mb-2 rounded border ${selectedLayer===layer.id?'border-sky-300 bg-sky-50':'border-slate-200'}`}>
-            <div className="flex items-center gap-2"><span className="w-3 h-3 rounded-sm" style={{background:layer.color}}/><button className="text-xs font-semibold text-slate-700 flex-1 text-left truncate" onClick={() => setSelectedLayer(layer.id)}>{layer.name}</button><button title="Toggle visibility" onClick={() => setLayers(old=>old.map(l=>l.id===layer.id?{...l,visible:!l.visible}:l))}>{layer.visible?<Eye size={15} className="text-slate-500"/>:<EyeOff size={15} className="text-slate-300"/>}</button><button title="Remove layer" onClick={() => {setLayers(old=>old.filter(l=>l.id!==layer.id));if(selectedLayer===layer.id)setSelectedLayer(layers.find(l=>l.id!==layer.id)?.id||'')}} className="ml-2 text-slate-400 hover:text-red-500"><Trash2 size={14}/></button></div>
-            <div className="text-[10px] text-slate-400 pl-5 mt-1">{layer.data.features.length} features · GeoJSON</div>
-          </div>)}
-          <button onClick={() => inputRef.current?.click()} className="w-full border border-dashed border-slate-300 rounded p-3 text-xs text-slate-500 hover:bg-slate-50 flex items-center justify-center gap-2"><FileUp size={15}/> Upload Shapefile / GeoJSON</button>
-          <div className="mt-5 p-3 rounded bg-[#f4f7f9] text-[10px] text-slate-500 leading-relaxed"><b className="text-slate-700">Supported formats</b><br/>Shapefile ZIP (.zip), GeoJSON (.geojson / .json), and ArcGIS FeatureSet JSON. Shapefile ZIP should contain .shp, .shx and .dbf files. Ordinary JSON tables without geometry are not mappable.</div>
-        </div>}
-        {activeTab === 'table' && <div className="flex-1 overflow-auto p-3"><div className="text-[11px] font-bold text-slate-500 uppercase mb-2">Attribute table</div><select value={active?.id||''} onChange={e=>setSelectedLayer(e.target.value)} className="w-full border rounded p-2 text-xs mb-3">{layers.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select>{features.length===0?<p className="text-xs text-slate-400">No features in this layer.</p>:features.map((f,i)=><div key={i} className="border-b py-2"><div className="text-[10px] font-bold text-sky-700 mb-1">FEATURE {i+1} · {f.geometry?.type}</div>{Object.entries(f.properties||{}).map(([k,v])=><div key={k} className="flex justify-between gap-2 text-[10px] py-0.5"><span className="text-slate-400 truncate">{k}</span><span className="text-slate-700 text-right break-all">{String(v??'')}</span></div>)}</div>)}</div>}
-        {activeTab === 'analytics' && <div className="flex-1 overflow-auto p-3"><div className="text-[11px] font-bold text-slate-500 uppercase mb-3">Spatial summary</div><div className="grid grid-cols-2 gap-2"><div className="bg-sky-50 p-3 rounded"><div className="text-[10px] text-sky-700">Layers</div><div className="text-2xl font-semibold">{layers.length}</div></div><div className="bg-emerald-50 p-3 rounded"><div className="text-[10px] text-emerald-700">Features</div><div className="text-2xl font-semibold">{totalFeatures}</div></div></div><div className="mt-5 text-xs font-semibold mb-2">Geometry types</div>{Object.entries(geometryCounts).map(([k,v])=><div key={k} className="mb-3"><div className="flex justify-between text-[11px] mb-1"><span>{k}</span><b>{v}</b></div><div className="h-2 bg-slate-100 rounded overflow-hidden"><div className="h-full bg-[#3988b8]" style={{width:`${totalFeatures?100*v/totalFeatures:0}%`}}/></div></div>)}<div className="mt-5 text-[10px] text-slate-400">Statistics update when layers are added or removed. This is a feature-count summary, not a photogrammetry quality report.</div></div>}
-        <div className="border-t p-3 text-[10px] text-slate-400">DroneOps GIS · Prototype 1.0</div>
-      </aside>
-      <main className="flex-1 min-w-0 flex flex-col">
-        <div className="h-[54px] bg-white border-b border-slate-200 flex items-center justify-between px-4 gap-3 z-[500]">
-          <div className="flex items-center gap-2 text-xs text-slate-500"><Map size={15} className="text-sky-700"/><span className="font-semibold text-slate-700">Map viewer</span><ChevronDown size={13}/><span className="hidden sm:inline">/ Drone survey</span></div>
-          <div className="flex items-center gap-2">
-            <div className="flex rounded border border-slate-200 overflow-hidden">
-              <button onClick={() => setViewMode('2d')} className={`px-3 py-2 text-[11px] flex items-center gap-1 ${viewMode==='2d'?'bg-sky-700 text-white':'bg-white text-slate-600'}`}><Map size={13}/> 2D</button>
-              <button onClick={() => setViewMode('3d')} className={`px-3 py-2 text-[11px] flex items-center gap-1 ${viewMode==='3d'?'bg-sky-700 text-white':'bg-white text-slate-600'}`}><Globe2 size={13}/> 3D</button>
+  function downloadModelGlb(model: Placed3DModel) {
+    const a = document.createElement('a')
+    a.href = model.glbUrl
+    a.download = model.name.toLowerCase().endsWith('.glb') ? model.name : `${model.name}.glb`
+    a.click()
+    setMessage(`Downloaded ${model.name}`)
+  }
+
+  function searchCoordinates() {
+    const parts = query.split(/[,\s]+/).map(Number)
+    if (parts.length < 2 || parts.some(n => !Number.isFinite(n))) {
+      setMessage('Enter latitude, longitude (e.g. 3.1390, 101.5050).')
+      return
+    }
+    const [lat, lng] = parts
+    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      setMessage('Coordinates are outside valid latitude/longitude ranges.')
+      return
+    }
+    setTarget([lat, lng])
+    setFocusTarget({ lon: lng, lat, alt: 900, seq: Date.now() })
+    setMessage(`Located ${lat.toFixed(5)}, ${lng.toFixed(5)}`)
+  }
+
+  const editTools: { id: EditorTool; label: string; icon: any }[] = [
+    { id: 'explore', label: 'Explore', icon: Compass },
+    { id: 'select', label: 'Select', icon: MousePointer },
+    { id: 'move', label: 'Move', icon: Move },
+    { id: 'extrude', label: 'Extrude', icon: ArrowUpFromLine },
+    { id: 'scale', label: 'Scale', icon: Maximize2 },
+    { id: 'rotate', label: 'Rotate', icon: RotateCw },
+    { id: 'create-point', label: '+ Point', icon: PlusCircle },
+    { id: 'create-line', label: '+ Line', icon: PlusCircle },
+    { id: 'create-polygon', label: '+ Polygon', icon: PlusCircle }
+  ]
+
+  return (
+    <div className="h-screen min-h-[680px] flex flex-col bg-[#e2e8f0] select-none">
+      {/* Top Bar + ArcGIS Pro 3D Editor Ribbon */}
+      <header className="bg-[#161e29] text-white border-b border-slate-700/80 z-[1000]">
+        <div className="h-[46px] flex items-center justify-between px-3">
+          <div className="flex items-center gap-2.5">
+            <button
+              className="lg:hidden p-1 text-slate-300 hover:text-white"
+              onClick={() => setMobileMenu(!mobileMenu)}
+            >
+              <Menu size={18} />
+            </button>
+            <div className="w-7 h-7 rounded bg-[#0079c1] grid place-items-center shadow-xs">
+              <Plane size={16} />
             </div>
-            {viewMode === '2d' && <>
-              <div className="relative hidden sm:block"><Search size={14} className="absolute left-2.5 top-2.5 text-slate-400"/><input value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>e.key==='Enter'&&searchCoordinates()} placeholder="Latitude, longitude" className="w-[190px] sm:w-[210px] border border-slate-200 rounded pl-8 pr-2 py-2 text-[11px] outline-none focus:border-sky-400"/></div>
-              <button onClick={searchCoordinates} className="bg-slate-700 text-white px-3 py-2 rounded text-[11px]">Go</button>
-            </>}
-            {viewMode === '3d' && <button onClick={() => assetInputRef.current?.click()} className="bg-slate-700 text-white px-3 py-2 rounded text-[11px] flex items-center gap-1"><Box size={13}/> Load asset</button>}
+            <div>
+              <div className="font-semibold text-[13px] tracking-wide leading-tight flex items-center gap-1.5">
+                <span>DroneOps</span>
+                <span className="text-sky-300">GIS Pro</span>
+                <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                  <Sparkles size={9} /> OBJ→GLB Auto
+                </span>
+              </div>
+              <div className="text-[9px] text-slate-400 tracking-[.14em] uppercase">
+                3D Scene & Layer Editor
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={handleUndo}
+              disabled={undoStack.length === 0}
+              title="Undo"
+              className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
+            >
+              <Undo2 size={14} />
+            </button>
+            <button
+              onClick={handleRedo}
+              disabled={redoStack.length === 0}
+              title="Redo"
+              className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
+            >
+              <Redo2 size={14} />
+            </button>
+
+            <div className="h-4 w-[1px] bg-slate-700 mx-1" />
+
+            <div className="flex rounded bg-slate-800 p-0.5 border border-slate-700">
+              <button
+                onClick={() => setViewMode('2d')}
+                className={`px-2.5 py-1 rounded text-[11px] flex items-center gap-1 ${
+                  viewMode === '2d' ? 'bg-[#0079c1] text-white font-medium' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Map size={12} /> 2D
+              </button>
+              <button
+                onClick={() => setViewMode('3d')}
+                className={`px-2.5 py-1 rounded text-[11px] flex items-center gap-1 ${
+                  viewMode === '3d' ? 'bg-[#0079c1] text-white font-medium' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Globe2 size={12} /> 3D Scene
+              </button>
+              <button
+                onClick={() => setViewMode('split')}
+                className={`px-2.5 py-1 rounded text-[11px] flex items-center gap-1 ${
+                  viewMode === 'split' ? 'bg-[#0079c1] text-white font-medium' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Columns2 size={12} /> Split
+              </button>
+            </div>
+
+            <button
+              onClick={() => (viewMode === '2d' ? inputRef.current : assetInputRef.current)?.click()}
+              className="ml-1 flex items-center gap-1.5 bg-[#0079c1] hover:bg-[#00639e] px-2.5 py-1.5 rounded text-[11px] font-semibold"
+            >
+              <Upload size={13} />
+              {viewMode === '2d' ? 'Add Data' : 'Add 3D / OBJ'}
+            </button>
+            <input
+              ref={inputRef}
+              type="file"
+              accept=".zip,.geojson,.json"
+              className="hidden"
+              onChange={e => handleUpload(e.target.files?.[0])}
+            />
+            <input
+              ref={assetInputRef}
+              type="file"
+              accept=".tif,.tiff,.glb,.gltf,.obj,.mtl,.png,.jpg,.jpeg"
+              multiple
+              className="hidden"
+              onChange={e => setAssetFiles(Array.from(e.target.files || []))}
+            />
           </div>
         </div>
-        <div className="flex-1 relative min-h-0 bg-slate-900">
-          {viewMode === '2d' ? <>
-            <MapCanvas layers={layers} onMeasure={setMessage} target={target}/>
-            <div className="absolute top-3 left-3 z-[500] bg-white/95 border border-slate-200 shadow-sm rounded px-3 py-2 text-[10px] text-slate-600 flex items-center gap-2"><MapPin size={13} className="text-sky-700"/> OpenStreetMap <span className="text-slate-300">|</span> WGS 84</div>
-            <div className="absolute bottom-4 left-3 z-[500] bg-white/95 border border-slate-200 shadow-sm rounded px-3 py-2 text-[10px] text-slate-600 flex items-center gap-2"><Ruler size={13}/> Draw line / polygon using map tools to measure</div>
-            {target && <div className="absolute top-3 right-3 z-[500] bg-white rounded shadow px-3 py-2 text-[10px]">{target[0].toFixed(5)}, {target[1].toFixed(5)}</div>}
-          </> : <CesiumViewer files={assetFiles} onStatus={setMessage}/>}
-          {viewMode === '3d' && <div className="absolute bottom-3 left-3 z-[500] max-w-[360px] bg-slate-950/80 text-white rounded px-3 py-2 text-[10px] leading-relaxed pointer-events-none"><b>3D Viewer · CesiumJS</b><br/>Supported: single-band elevation GeoTIFF, RGB orthomosaic GeoTIFF, GLB / GLTF model. Raster preview is sampled for browser performance.</div>}
+
+        {/* Ribbon Tool Strip */}
+        <div className="h-[38px] bg-[#222d3b] border-t border-slate-700/70 px-3 flex items-center justify-between gap-2 overflow-x-auto">
+          <div className="flex items-center gap-1">
+            <span className="text-[10px] uppercase tracking-wider text-slate-400 mr-1 font-semibold">Edit:</span>
+            {editTools.map(tool => {
+              const Icon = tool.icon
+              const isActive = activeTool === tool.id
+              return (
+                <button
+                  key={tool.id}
+                  onClick={() => {
+                    setActiveTool(tool.id)
+                    if (tool.id !== 'create-line' && tool.id !== 'create-polygon') {
+                      setDraftCoords([])
+                    }
+                    setMessage(`Tool: ${tool.label}`)
+                  }}
+                  className={`px-2 py-1 rounded text-[11px] flex items-center gap-1 transition ${
+                    isActive
+                      ? 'bg-sky-500/25 text-sky-200 border border-sky-400/60 font-semibold'
+                      : 'text-slate-300 hover:bg-slate-700/70 border border-transparent'
+                  }`}
+                >
+                  <Icon size={12} />
+                  {tool.label}
+                </button>
+              )
+            })}
+
+            {draftCoords.length > 0 && (
+              <button
+                onClick={finishDraftSketch}
+                className="ml-1.5 px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-semibold flex items-center gap-1"
+              >
+                <CheckCircle2 size={11} /> Finish Sketch ({draftCoords.length} pts)
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <select
+              value={scenePreset}
+              onChange={e => setScenePreset(e.target.value as ScenePreset)}
+              className="bg-slate-800 text-slate-100 border border-slate-600 rounded px-2 py-1 text-[11px] outline-none"
+            >
+              <option value="3d-scene">3D Scene</option>
+              <option value="orthomosaic">Orthomosaic</option>
+              <option value="terrain-dtm">Terrain DTM (1.75×)</option>
+            </select>
+
+            <button
+              onClick={exportGeoJson}
+              className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] text-slate-200 flex items-center gap-1"
+            >
+              <Download size={12} /> GeoJSON
+            </button>
+
+            <button
+              onClick={() => setRightPaneOpen(v => !v)}
+              className={`px-2 py-1 rounded text-[11px] flex items-center gap-1 border ${
+                rightPaneOpen
+                  ? 'bg-[#0079c1] text-white border-sky-400'
+                  : 'bg-slate-800 text-slate-300 border-slate-600'
+              }`}
+            >
+              <Sliders size={12} /> Inspector
+            </button>
+          </div>
         </div>
-        <footer className="h-8 bg-white border-t border-slate-200 flex items-center justify-between px-3 text-[10px] text-slate-500"><span className="truncate">{message}</span><span className="hidden sm:block">EPSG:4326 · {totalFeatures} features</span></footer>
-      </main>
+      </header>
+
+      {/* Main Docked Workspace */}
+      <div className="flex flex-1 min-h-0 relative">
+        {/* Left Pane: Contents */}
+        <aside
+          className={`${
+            mobileMenu ? 'flex' : 'hidden'
+          } lg:flex w-[285px] shrink-0 bg-[#f8fafc] border-r border-slate-300 flex-col z-[900] absolute lg:relative inset-y-0 left-0 shadow-lg lg:shadow-none`}
+        >
+          <div className="px-3 py-2 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
+            <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">Contents</span>
+            <button
+              onClick={addNewLayer}
+              className="text-[10px] bg-white hover:bg-sky-50 border border-slate-300 text-sky-800 font-semibold px-2 py-0.5 rounded flex items-center gap-1"
+            >
+              <FolderPlus size={11} /> New Layer
+            </button>
+          </div>
+
+          <div className="grid grid-cols-3 border-b border-slate-200 bg-white">
+            {(
+              [
+                { id: 'layers', label: 'Layers', icon: Layers3 },
+                { id: 'table', label: 'Table', icon: Table2 },
+                { id: 'analytics', label: 'Stats', icon: BarChart3 }
+              ] as const
+            ).map(t => (
+              <button
+                key={t.id}
+                onClick={() => {
+                  setActiveTab(t.id)
+                  setMobileMenu(false)
+                }}
+                className={`py-2 text-[11px] flex items-center justify-center gap-1 border-b-2 ${
+                  activeTab === t.id
+                    ? 'text-[#0079c1] border-[#0079c1] font-semibold bg-sky-50/40'
+                    : 'text-slate-500 border-transparent hover:text-slate-700'
+                }`}
+              >
+                <t.icon size={13} />
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          {activeTab === 'layers' && (
+            <div className="p-2.5 flex-1 overflow-auto space-y-2">
+              {layers.map(layer => {
+                const isSelected = selectedLayer === layer.id
+                return (
+                  <div
+                    key={layer.id}
+                    className={`p-2 rounded border transition ${
+                      isSelected
+                        ? 'border-sky-500 bg-sky-50/70'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className="w-3 h-3 rounded-xs shrink-0 border border-black/20"
+                        style={{ background: layer.color }}
+                      />
+                      <button
+                        className="text-xs font-semibold text-slate-800 flex-1 text-left truncate"
+                        onClick={() => {
+                          setSelectedLayer(layer.id)
+                          setRightPaneOpen(true)
+                          setRightTab('symbology')
+                        }}
+                      >
+                        {layer.name}
+                      </button>
+                      <button
+                        title={layer.locked ? 'Unlock layer' : 'Lock layer'}
+                        onClick={() =>
+                          commitLayers(old =>
+                            old.map(l => (l.id === layer.id ? { ...l, locked: !l.locked } : l))
+                          )
+                        }
+                        className="text-slate-400 hover:text-slate-700 p-0.5"
+                      >
+                        {layer.locked ? (
+                          <Lock size={12} className="text-amber-600" />
+                        ) : (
+                          <Unlock size={12} />
+                        )}
+                      </button>
+                      <button
+                        title="Toggle visibility"
+                        onClick={() =>
+                          commitLayers(old =>
+                            old.map(l => (l.id === layer.id ? { ...l, visible: !l.visible } : l))
+                          )
+                        }
+                        className="p-0.5"
+                      >
+                        {layer.visible ? (
+                          <Eye size={14} className="text-sky-700" />
+                        ) : (
+                          <EyeOff size={14} className="text-slate-300" />
+                        )}
+                      </button>
+                      <button
+                        title="Remove layer"
+                        onClick={() => {
+                          commitLayers(old => old.filter(l => l.id !== layer.id))
+                          if (selectedLayer === layer.id) {
+                            setSelectedLayer(layers.find(l => l.id !== layer.id)?.id || '')
+                          }
+                        }}
+                        className="text-slate-400 hover:text-red-600 p-0.5"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] text-slate-500 pl-4 mt-1">
+                      <span>{layer.data.features.length} features</span>
+                      <span>Extrude {layer.extrusionHeight}m</span>
+                    </div>
+                  </div>
+                )
+              })}
+
+              {/* 3D Models (Converted OBJ / GLB) Section */}
+              {models3D.length > 0 && (
+                <div className="pt-2 border-t border-slate-200 space-y-1.5">
+                  <div className="text-[10px] font-bold uppercase text-slate-500 tracking-wider">
+                    3D Models (GLB / OBJ)
+                  </div>
+                  {models3D.map(m => (
+                    <div
+                      key={m.id}
+                      onClick={() => {
+                        setSelectedModelId(m.id)
+                        setSelectedFeature(null)
+                        setRightPaneOpen(true)
+                        setRightTab('modify')
+                        setFocusTarget({ lon: m.lon, lat: m.lat, alt: 450, seq: Date.now() })
+                      }}
+                      className={`p-2 rounded border cursor-pointer ${
+                        selectedModelId === m.id
+                          ? 'border-amber-500 bg-amber-50/70'
+                          : 'border-slate-200 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-semibold text-slate-800 truncate">{m.name}</span>
+                        {m.convertedFromObj && (
+                          <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-semibold">
+                            OBJ→GLB
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-slate-500 mt-0.5">
+                        Scale {m.scale.toFixed(2)}× · Elev {m.height.toFixed(0)}m
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <button
+                onClick={() => inputRef.current?.click()}
+                className="w-full border border-dashed border-slate-300 bg-white rounded p-2.5 text-[11px] text-slate-600 hover:bg-sky-50/50 hover:border-sky-400 flex items-center justify-center gap-1.5"
+              >
+                <FileUp size={14} /> Import Shapefile ZIP / GeoJSON
+              </button>
+            </div>
+          )}
+
+          {activeTab === 'table' && (
+            <div className="flex-1 overflow-auto p-2.5">
+              <div className="text-[10px] font-bold text-slate-500 uppercase mb-1.5">Attribute Table</div>
+              <select
+                value={active?.id || ''}
+                onChange={e => setSelectedLayer(e.target.value)}
+                className="w-full border border-slate-300 bg-white rounded p-1.5 text-xs mb-2.5"
+              >
+                {layers.map(l => (
+                  <option key={l.id} value={l.id}>
+                    {l.name}
+                  </option>
+                ))}
+              </select>
+              {features.length === 0 ? (
+                <p className="text-xs text-slate-400">No features in this layer.</p>
+              ) : (
+                features.map((f, i) => {
+                  const isSel = selectedFeature?.layerId === active?.id && selectedFeature?.featureIndex === i
+                  return (
+                    <div
+                      key={i}
+                      onClick={() => {
+                        if (!active) return
+                        setSelectedFeature({ layerId: active.id, featureIndex: i })
+                        setSelectedModelId(null)
+                      }}
+                      className={`border rounded p-2 mb-1.5 cursor-pointer ${
+                        isSel ? 'border-amber-500 bg-amber-50/60' : 'border-slate-200 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="text-[10px] font-bold text-sky-800 mb-1">
+                        FEATURE #{i + 1} · {f.geometry?.type}
+                      </div>
+                      {Object.entries(f.properties || {}).map(([k, v]) => (
+                        <div
+                          key={k}
+                          className="flex justify-between gap-2 text-[10px] py-0.5 border-t border-slate-100"
+                        >
+                          <span className="text-slate-500 truncate">{k}</span>
+                          <span className="text-slate-800 font-medium text-right break-all">
+                            {String(v ?? '')}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          )}
+
+          {activeTab === 'analytics' && (
+            <div className="flex-1 overflow-auto p-2.5">
+              <div className="text-[10px] font-bold text-slate-500 uppercase mb-2">Workspace Metrics</div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="bg-sky-50 border border-sky-200 p-2.5 rounded">
+                  <div className="text-[10px] text-sky-800">Layers</div>
+                  <div className="text-xl font-bold text-slate-800">{layers.length}</div>
+                </div>
+                <div className="bg-emerald-50 border border-emerald-200 p-2.5 rounded">
+                  <div className="text-[10px] text-emerald-800">Features</div>
+                  <div className="text-xl font-bold text-slate-800">{totalFeatures}</div>
+                </div>
+              </div>
+              <div className="mt-4 text-[11px] font-semibold text-slate-700 mb-2">Geometry Types</div>
+              {Object.entries(geometryCounts).map(([k, v]) => (
+                <div key={k} className="mb-2.5">
+                  <div className="flex justify-between text-[11px] mb-1">
+                    <span>{k}</span>
+                    <b>{v}</b>
+                  </div>
+                  <div className="h-2 bg-slate-200 rounded overflow-hidden">
+                    <div
+                      className="h-full bg-[#0079c1]"
+                      style={{ width: `${totalFeatures ? (100 * v) / totalFeatures : 0}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="border-t border-slate-200 bg-slate-100 px-3 py-1.5 text-[10px] text-slate-500 flex justify-between">
+            <span>DroneOps Pro</span>
+            <span>EPSG:4326</span>
+          </div>
+        </aside>
+
+        {/* Center Viewport */}
+        <main className="flex-1 min-w-0 flex flex-col">
+          <div className="h-[40px] bg-white border-b border-slate-300 flex items-center justify-between px-3 gap-2 z-[500]">
+            <div className="flex items-center gap-1.5 text-xs text-slate-600 truncate">
+              <Globe2 size={14} className="text-[#0079c1] shrink-0" />
+              <span className="font-semibold text-slate-800">
+                {viewMode === '3d' ? '3D Scene' : viewMode === '2d' ? '2D Map' : 'Split View'}
+              </span>
+              <ChevronDown size={12} className="text-slate-400" />
+              <span className="hidden sm:inline text-slate-400 truncate">{active?.name || 'No Layer'}</span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <div className="relative hidden sm:block">
+                <Search size={13} className="absolute left-2 top-2 text-slate-400" />
+                <input
+                  value={query}
+                  onChange={e => setQuery(e.target.value)}
+                  onKeyDown={e => e.key === 'Enter' && searchCoordinates()}
+                  placeholder="Lat, Lon (e.g. 3.138, 101.505)"
+                  className="w-[180px] md:w-[205px] border border-slate-300 rounded pl-7 pr-2 py-1 text-[11px] outline-none focus:border-[#0079c1]"
+                />
+              </div>
+              <button
+                onClick={searchCoordinates}
+                className="bg-slate-700 hover:bg-slate-800 text-white px-2.5 py-1 rounded text-[11px] font-medium"
+              >
+                Go
+              </button>
+              {viewMode !== '2d' && (
+                <button
+                  onClick={() => assetInputRef.current?.click()}
+                  className="bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-700 px-2.5 py-1 rounded text-[11px] flex items-center gap-1"
+                >
+                  <Box size={12} /> OBJ / GLB / TIFF
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex-1 relative min-h-0 bg-slate-900 flex">
+            {viewMode === '2d' && (
+              <div className="w-full h-full relative">
+                <MapCanvas
+                  layers={layers}
+                  onMeasure={setMessage}
+                  target={target}
+                  activeTool={activeTool}
+                  selectedFeature={selectedFeature}
+                  onSelectFeature={sel => {
+                    setSelectedFeature(sel)
+                    setSelectedModelId(null)
+                  }}
+                  onCreateFeature={handleCreateFeature}
+                />
+                <div className="absolute top-3 left-3 z-[500] bg-white/95 border border-slate-300 rounded px-2.5 py-1.5 text-[10px] text-slate-700 flex items-center gap-1.5">
+                  <MapPin size={12} className="text-[#0079c1]" /> OpenStreetMap <span className="text-slate-300">|</span> WGS 84
+                </div>
+                <div className="absolute bottom-3 left-3 z-[500] bg-white/95 border border-slate-300 rounded px-2.5 py-1.5 text-[10px] text-slate-700 flex items-center gap-1.5">
+                  <Ruler size={12} /> Draw polyline / polygon / point to measure & create features
+                </div>
+              </div>
+            )}
+
+            {viewMode === '3d' && (
+              <div className="w-full h-full relative">
+                <CesiumViewer
+                  files={assetFiles}
+                  layers={layers}
+                  models3D={models3D}
+                  selectedModelId={selectedModelId}
+                  onSelectModel={id => {
+                    setSelectedModelId(id)
+                    if (id) setSelectedFeature(null)
+                  }}
+                  onAdd3DModel={m => setModels3D(prev => [...prev, m])}
+                  onUpdate3DModel={(id, patch) =>
+                    setModels3D(prev =>
+                      prev.map(m => {
+                        if (m.id !== id) return m
+                        return {
+                          ...m,
+                          height: patch.height !== undefined ? Math.max(0, Number((m.height + patch.height).toFixed(1))) : m.height,
+                          scale: patch.scale !== undefined ? Math.max(0.05, Number((m.scale + patch.scale).toFixed(2))) : m.scale,
+                          headingDeg:
+                            patch.headingDeg !== undefined
+                              ? Number(((m.headingDeg + patch.headingDeg) % 360).toFixed(1))
+                              : m.headingDeg,
+                          lon: patch.lon ?? m.lon,
+                          lat: patch.lat ?? m.lat,
+                          pitchDeg: patch.pitchDeg ?? m.pitchDeg,
+                          rollDeg: patch.rollDeg ?? m.rollDeg,
+                          visible: patch.visible ?? m.visible
+                        }
+                      })
+                    )
+                  }
+                  activeTool={activeTool}
+                  scenePreset={scenePreset}
+                  selectedFeature={selectedFeature}
+                  onSelectFeature={sel => {
+                    setSelectedFeature(sel)
+                    if (sel) setSelectedModelId(null)
+                  }}
+                  onTransformFeature={handleTransformFeature}
+                  onCreateFeatureAt={handleCreateFeatureAt3D}
+                  focusTarget={focusTarget}
+                  onStatus={setMessage}
+                />
+                <div className="absolute bottom-3 left-3 z-[500] max-w-[390px] bg-slate-950/85 border border-slate-700/70 text-slate-100 rounded px-3 py-2 text-[10px] leading-relaxed pointer-events-none">
+                  <b className="text-sky-300">3D Editor</b> · Active: <span className="uppercase font-semibold">{activeTool}</span>
+                  <br />
+                  Select 3D features/models and drag to <b>Move</b>, <b>Extrude</b>, <b>Scale</b>, or <b>Rotate</b>, or click globe to place <b>+ Point / + Line / + Polygon</b>.
+                </div>
+              </div>
+            )}
+
+            {viewMode === 'split' && (
+              <>
+                <div className="w-1/2 h-full border-r border-slate-700 relative">
+                  <MapCanvas
+                    layers={layers}
+                    onMeasure={setMessage}
+                    target={target}
+                    activeTool={activeTool}
+                    selectedFeature={selectedFeature}
+                    onSelectFeature={sel => {
+                      setSelectedFeature(sel)
+                      setSelectedModelId(null)
+                    }}
+                    onCreateFeature={handleCreateFeature}
+                  />
+                  <div className="absolute top-2 left-2 z-[500] bg-slate-900/85 text-white text-[10px] px-2 py-0.5 rounded">
+                    2D Map
+                  </div>
+                </div>
+                <div className="w-1/2 h-full relative">
+                  <CesiumViewer
+                    files={assetFiles}
+                    layers={layers}
+                    models3D={models3D}
+                    selectedModelId={selectedModelId}
+                    onSelectModel={id => {
+                      setSelectedModelId(id)
+                      if (id) setSelectedFeature(null)
+                    }}
+                    onAdd3DModel={m => setModels3D(prev => [...prev, m])}
+                    onUpdate3DModel={(id, patch) =>
+                      setModels3D(prev =>
+                        prev.map(m => {
+                          if (m.id !== id) return m
+                          return {
+                            ...m,
+                            height: patch.height !== undefined ? Math.max(0, Number((m.height + patch.height).toFixed(1))) : m.height,
+                            scale: patch.scale !== undefined ? Math.max(0.05, Number((m.scale + patch.scale).toFixed(2))) : m.scale,
+                            headingDeg:
+                              patch.headingDeg !== undefined
+                                ? Number(((m.headingDeg + patch.headingDeg) % 360).toFixed(1))
+                                : m.headingDeg,
+                            lon: patch.lon ?? m.lon,
+                            lat: patch.lat ?? m.lat,
+                            pitchDeg: patch.pitchDeg ?? m.pitchDeg,
+                            rollDeg: patch.rollDeg ?? m.rollDeg,
+                            visible: patch.visible ?? m.visible
+                          }
+                        })
+                      )
+                    }
+                    activeTool={activeTool}
+                    scenePreset={scenePreset}
+                    selectedFeature={selectedFeature}
+                    onSelectFeature={sel => {
+                      setSelectedFeature(sel)
+                      if (sel) setSelectedModelId(null)
+                    }}
+                    onTransformFeature={handleTransformFeature}
+                    onCreateFeatureAt={handleCreateFeatureAt3D}
+                    focusTarget={focusTarget}
+                    onStatus={setMessage}
+                  />
+                  <div className="absolute top-2 left-2 z-[500] bg-slate-900/85 text-white text-[10px] px-2 py-0.5 rounded">
+                    3D Scene
+                  </div>
+                </div>
+              </>
+            )}
+
+            {target && (
+              <div className="absolute top-3 right-3 z-[500] bg-white border border-slate-300 rounded shadow px-2.5 py-1.5 text-[10px] font-mono">
+                {target[0].toFixed(5)}, {target[1].toFixed(5)}
+              </div>
+            )}
+          </div>
+
+          <footer className="h-7 bg-[#161e29] text-slate-300 border-t border-slate-700 flex items-center justify-between px-3 text-[10px]">
+            <span className="truncate">{message}</span>
+            <span className="hidden sm:block text-slate-400">
+              {activeTool.toUpperCase()} · {totalFeatures} features · {models3D.length} 3D models
+            </span>
+          </footer>
+        </main>
+
+        {/* Right Pane: Modify 3D Feature / 3D Model + Layer Editor */}
+        {rightPaneOpen && (
+          <aside className="w-[300px] shrink-0 bg-[#f8fafc] border-l border-slate-300 flex flex-col z-[850] overflow-y-auto">
+            <div className="px-3 py-2 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
+              <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">Properties</span>
+              <button
+                onClick={() => setRightPaneOpen(false)}
+                className="text-slate-500 hover:text-slate-800 p-0.5"
+              >
+                <X size={13} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 border-b border-slate-200 bg-white">
+              <button
+                onClick={() => setRightTab('modify')}
+                className={`py-2 text-[11px] border-b-2 ${
+                  rightTab === 'modify'
+                    ? 'border-[#0079c1] text-[#0079c1] font-semibold bg-sky-50/40'
+                    : 'border-transparent text-slate-500'
+                }`}
+              >
+                Modify Feature
+              </button>
+              <button
+                onClick={() => setRightTab('symbology')}
+                className={`py-2 text-[11px] border-b-2 ${
+                  rightTab === 'symbology'
+                    ? 'border-[#0079c1] text-[#0079c1] font-semibold bg-sky-50/40'
+                    : 'border-transparent text-slate-500'
+                }`}
+              >
+                Layer Editor
+              </button>
+            </div>
+
+            {rightTab === 'modify' && (
+              <div className="p-3 space-y-3 text-xs">
+                {selectedModel && (
+                  <div className="p-2.5 rounded bg-white border border-amber-300 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-bold uppercase text-amber-800">3D Mesh / Converted GLB</span>
+                      <button
+                        onClick={() => downloadModelGlb(selectedModel)}
+                        className="text-[10px] bg-sky-700 text-white px-2 py-0.5 rounded flex items-center gap-1"
+                      >
+                        <Download size={10} /> GLB
+                      </button>
+                    </div>
+                    <div className="font-semibold text-slate-800">{selectedModel.name}</div>
+                    {selectedModel.vertexCount !== undefined && (
+                      <div className="text-[10px] text-slate-500">
+                        Vertices: {selectedModel.vertexCount.toLocaleString()}
+                      </div>
+                    )}
+
+                    <div>
+                      <div className="flex justify-between text-[10px]">
+                        <span>Scale</span>
+                        <span className="font-mono">{selectedModel.scale.toFixed(2)}×</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.1}
+                        max={20}
+                        step={0.1}
+                        value={selectedModel.scale}
+                        onChange={e => {
+                          const val = Number(e.target.value)
+                          setModels3D(prev => prev.map(m => (m.id === selectedModel.id ? { ...m, scale: val } : m)))
+                        }}
+                        className="w-full accent-[#0079c1]"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between text-[10px]">
+                        <span>Elevation (m)</span>
+                        <span className="font-mono">{selectedModel.height.toFixed(0)} m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-100}
+                        max={500}
+                        step={5}
+                        value={selectedModel.height}
+                        onChange={e => {
+                          const val = Number(e.target.value)
+                          setModels3D(prev => prev.map(m => (m.id === selectedModel.id ? { ...m, height: val } : m)))
+                        }}
+                        className="w-full accent-[#0079c1]"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between text-[10px]">
+                        <span>Heading (°)</span>
+                        <span className="font-mono">{selectedModel.headingDeg.toFixed(0)}°</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={360}
+                        step={5}
+                        value={selectedModel.headingDeg}
+                        onChange={e => {
+                          const val = Number(e.target.value)
+                          setModels3D(prev => prev.map(m => (m.id === selectedModel.id ? { ...m, headingDeg: val } : m)))
+                        }}
+                        className="w-full accent-[#0079c1]"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {selectedFeatObj ? (
+                  <>
+                    <div className="p-2.5 rounded bg-white border border-slate-200 flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-[10px] font-bold uppercase text-sky-800">Selected Feature</div>
+                        <div className="font-semibold text-slate-800 mt-0.5">
+                          {String(
+                            selectedFeatObj.feature.properties?.site ||
+                              `Feature #${selectedFeatObj.index + 1}`
+                          )}
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {selectedFeatObj.layer.name} · {selectedFeatObj.feature.geometry?.type}
+                        </div>
+                      </div>
+                      <button
+                        title="Delete feature"
+                        onClick={() => {
+                          commitLayers(prev =>
+                            prev.map(l => {
+                              if (l.id !== selectedFeatObj.layer.id) return l
+                              return {
+                                ...l,
+                                data: {
+                                  ...l.data,
+                                  features: l.data.features.filter((_, i) => i !== selectedFeatObj.index)
+                                }
+                              }
+                            })
+                          )
+                          setSelectedFeature(null)
+                        }}
+                        className="text-slate-400 hover:text-red-600 p-1"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+
+                    <div className="p-2.5 rounded bg-white border border-slate-200 space-y-2">
+                      <div className="flex justify-between text-[11px]">
+                        <span className="font-medium text-slate-700">Extrusion Height</span>
+                        <span className="font-mono text-sky-800">
+                          {Number(
+                            selectedFeatObj.feature.properties?.height_m ??
+                              selectedFeatObj.layer.extrusionHeight ??
+                              30
+                          ).toFixed(1)}{' '}
+                          m
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1}
+                        max={250}
+                        step={1}
+                        value={Number(
+                          selectedFeatObj.feature.properties?.height_m ??
+                            selectedFeatObj.layer.extrusionHeight ??
+                            30
+                        )}
+                        onChange={e => {
+                          const targetH = Number(e.target.value)
+                          const currH = Number(
+                            selectedFeatObj.feature.properties?.height_m ??
+                              selectedFeatObj.layer.extrusionHeight ??
+                              30
+                          )
+                          handleTransformFeature(selectedFeatObj.layer.id, selectedFeatObj.index, {
+                            dExtrude: targetH - currH
+                          })
+                        }}
+                        className="w-full accent-[#0079c1]"
+                      />
+                    </div>
+
+                    <div className="p-2.5 rounded bg-white border border-slate-200 space-y-2">
+                      <div className="text-[11px] font-semibold text-slate-700">Transform</div>
+                      <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                        <button
+                          onClick={() =>
+                            handleTransformFeature(selectedFeatObj.layer.id, selectedFeatObj.index, {
+                              dLat: 0.0005
+                            })
+                          }
+                          className="py-1.5 rounded bg-slate-100 hover:bg-slate-200 font-medium"
+                        >
+                          North +
+                        </button>
+                        <button
+                          onClick={() =>
+                            handleTransformFeature(selectedFeatObj.layer.id, selectedFeatObj.index, {
+                              dExtrude: 10
+                            })
+                          }
+                          className="py-1.5 rounded bg-sky-100 hover:bg-sky-200 text-sky-900 font-medium"
+                        >
+                          Extrude +10m
+                        </button>
+                        <button
+                          onClick={() =>
+                            handleTransformFeature(selectedFeatObj.layer.id, selectedFeatObj.index, {
+                              dRotate: 15
+                            })
+                          }
+                          className="py-1.5 rounded bg-slate-100 hover:bg-slate-200 font-medium"
+                        >
+                          Rotate +15°
+                        </button>
+                        <button
+                          onClick={() =>
+                            handleTransformFeature(selectedFeatObj.layer.id, selectedFeatObj.index, {
+                              dLon: -0.0005
+                            })
+                          }
+                          className="py-1.5 rounded bg-slate-100 hover:bg-slate-200 font-medium"
+                        >
+                          West -
+                        </button>
+                        <button
+                          onClick={() =>
+                            handleTransformFeature(selectedFeatObj.layer.id, selectedFeatObj.index, {
+                              dLat: -0.0005
+                            })
+                          }
+                          className="py-1.5 rounded bg-slate-100 hover:bg-slate-200 font-medium"
+                        >
+                          South -
+                        </button>
+                        <button
+                          onClick={() =>
+                            handleTransformFeature(selectedFeatObj.layer.id, selectedFeatObj.index, {
+                              dLon: 0.0005
+                            })
+                          }
+                          className="py-1.5 rounded bg-slate-100 hover:bg-slate-200 font-medium"
+                        >
+                          East +
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 rounded bg-white border border-slate-200 space-y-2">
+                      <div className="text-[11px] font-semibold text-slate-700">Attributes</div>
+                      {Object.entries(selectedFeatObj.feature.properties || {}).map(([k, v]) => (
+                        <div key={k} className="flex items-center justify-between gap-2 text-[10px]">
+                          <span className="text-slate-500">{k}</span>
+                          <input
+                            value={String(v ?? '')}
+                            onChange={e => {
+                              const val = e.target.value
+                              commitLayers(prev =>
+                                prev.map(l => {
+                                  if (l.id !== selectedFeatObj.layer.id) return l
+                                  const nf = l.data.features.map((f, idx) =>
+                                    idx === selectedFeatObj.index
+                                      ? { ...f, properties: { ...(f.properties || {}), [k]: val } }
+                                      : f
+                                  )
+                                  return { ...l, data: { ...l.data, features: nf } }
+                                })
+                              )
+                            }}
+                            className="w-[135px] border border-slate-200 rounded px-1.5 py-0.5 text-slate-800"
+                          />
+                        </div>
+                      ))}
+
+                      <div className="pt-2 border-t border-slate-100 flex gap-1">
+                        <input
+                          value={newAttrKey}
+                          onChange={e => setNewAttrKey(e.target.value)}
+                          placeholder="field"
+                          className="w-[75px] border border-slate-200 rounded px-1.5 py-0.5 text-[10px]"
+                        />
+                        <input
+                          value={newAttrVal}
+                          onChange={e => setNewAttrVal(e.target.value)}
+                          placeholder="value"
+                          className="flex-1 border border-slate-200 rounded px-1.5 py-0.5 text-[10px]"
+                        />
+                        <button
+                          onClick={() => {
+                            const key = newAttrKey.trim()
+                            if (!key) return
+                            commitLayers(prev =>
+                              prev.map(l => {
+                                if (l.id !== selectedFeatObj.layer.id) return l
+                                const nf = l.data.features.map((f, idx) =>
+                                  idx === selectedFeatObj.index
+                                    ? {
+                                        ...f,
+                                        properties: { ...(f.properties || {}), [key]: newAttrVal }
+                                      }
+                                    : f
+                                )
+                                return { ...l, data: { ...l.data, features: nf } }
+                              })
+                            )
+                            setNewAttrKey('')
+                            setNewAttrVal('')
+                          }}
+                          className="px-2 py-0.5 rounded bg-sky-700 text-white text-[10px] font-semibold"
+                        >
+                          Add
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  !selectedModel && (
+                    <div className="p-3 rounded bg-white border border-slate-200 text-[11px] text-slate-500">
+                      Click any feature or 3D model on the scene or map to edit extrusion, transform, or attributes.
+                    </div>
+                  )
+                )}
+              </div>
+            )}
+
+            {rightTab === 'symbology' && active && (
+              <div className="p-3 space-y-3 text-xs">
+                <div className="p-2.5 rounded bg-white border border-slate-200 space-y-2">
+                  <label className="block text-[10px] font-bold uppercase text-slate-500">Layer Name</label>
+                  <input
+                    value={active.name}
+                    onChange={e => {
+                      const nextName = e.target.value
+                      commitLayers(old => old.map(l => (l.id === active.id ? { ...l, name: nextName } : l)))
+                    }}
+                    className="w-full border border-slate-300 rounded px-2 py-1 text-xs text-slate-800"
+                  />
+                </div>
+
+                <div className="p-2.5 rounded bg-white border border-slate-200 space-y-2">
+                  <label className="block text-[10px] font-bold uppercase text-slate-500">Symbology Color</label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={active.color}
+                      onChange={e => {
+                        const c = e.target.value
+                        commitLayers(old => old.map(l => (l.id === active.id ? { ...l, color: c } : l)))
+                      }}
+                      className="w-8 h-7 rounded cursor-pointer border-0"
+                    />
+                    <div className="flex gap-1 flex-wrap">
+                      {palette.map(hex => (
+                        <button
+                          key={hex}
+                          onClick={() =>
+                            commitLayers(old => old.map(l => (l.id === active.id ? { ...l, color: hex } : l)))
+                          }
+                          className="w-5 h-5 rounded-xs border border-black/20"
+                          style={{ background: hex }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded bg-white border border-slate-200 space-y-2.5">
+                  <div>
+                    <div className="flex justify-between text-[11px]">
+                      <span className="font-medium text-slate-700">Opacity</span>
+                      <span className="font-mono text-slate-600">{Math.round(active.opacity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.12}
+                      max={1}
+                      step={0.04}
+                      value={active.opacity}
+                      onChange={e => {
+                        const op = Number(e.target.value)
+                        commitLayers(old => old.map(l => (l.id === active.id ? { ...l, opacity: op } : l)))
+                      }}
+                      className="w-full accent-[#0079c1]"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex justify-between text-[11px]">
+                      <span className="font-medium text-slate-700">Default Extrusion</span>
+                      <span className="font-mono text-slate-600">{active.extrusionHeight} m</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={200}
+                      step={5}
+                      value={active.extrusionHeight}
+                      onChange={e => {
+                        const ex = Number(e.target.value)
+                        commitLayers(old =>
+                          old.map(l => (l.id === active.id ? { ...l, extrusionHeight: ex } : l))
+                        )
+                      }}
+                      className="w-full accent-[#0079c1]"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex justify-between text-[11px]">
+                      <span className="font-medium text-slate-700">Elevation Offset</span>
+                      <span className="font-mono text-slate-600">{active.elevationOffset} m</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-100}
+                      max={300}
+                      step={5}
+                      value={active.elevationOffset}
+                      onChange={e => {
+                        const el = Number(e.target.value)
+                        commitLayers(old =>
+                          old.map(l => (l.id === active.id ? { ...l, elevationOffset: el } : l))
+                        )
+                      }}
+                      className="w-full accent-[#0079c1]"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+          </aside>
+        )}
+      </div>
     </div>
-  </div>
+  )
 }

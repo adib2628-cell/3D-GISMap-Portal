@@ -36,3 +36,7 @@ npm run build
 
 ## Deployment
 Push the project to GitHub and connect the repository to Vercel. Vercel should run `npm run build` and publish the `dist` directory.
+
+
+## ArcGIS Pro 3D & Layer Editor
+- **3D Scene & Layer Editor (`src/App.tsx`, `src/components/CesiumViewer.tsx`, `src/components/MapCanvas.tsx`, `src/types.ts`)**: Docked ArcGIS Pro-inspired ribbon and panes (`Contents`, `Modify 3D Feature`, `Layer Editor`), `2D Map` / `3D Scene` / `Split` modes, interactive 3D selection and transformation (`Explore`, `Select`, `Move 3D`, `Extrude`, `Scale`, `Rotate`, `Create`), Undo/Redo history, and GeoJSON export.

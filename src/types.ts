@@ -1,3 +1,58 @@
 import type { Feature, FeatureCollection, Geometry } from 'geojson'
+
 export type GISFeature = Feature<Geometry, Record<string, unknown>>
-export type GISLayer = { id: string; name: string; data: FeatureCollection; visible: boolean; color: string }
+
+export type LayerCategory = 'Vector 3D' | 'Raster / DTM' | '3D Mesh (GLB/OBJ)'
+
+export type GISLayer = {
+  id: string
+  name: string
+  data: FeatureCollection
+  visible: boolean
+  color: string
+  opacity: number
+  extrusionHeight: number
+  elevationOffset: number
+  scale3D: number
+  rotationZ: number
+  locked: boolean
+  category: LayerCategory
+  sourceFormat?: string
+}
+
+export type EditorTool =
+  | 'explore'
+  | 'select'
+  | 'move'
+  | 'extrude'
+  | 'scale'
+  | 'rotate'
+  | 'create-point'
+  | 'create-line'
+  | 'create-polygon'
+
+export type ViewLayoutMode = '2d' | '3d' | 'split'
+
+export type ScenePreset = '3d-scene' | 'orthomosaic' | 'terrain-dtm'
+
+export type FeatureSelection = {
+  layerId: string
+  featureIndex: number
+} | null
+
+export type Placed3DModel = {
+  id: string
+  name: string
+  sourceName: string
+  glbUrl: string
+  lon: number
+  lat: number
+  height: number
+  scale: number
+  headingDeg: number
+  pitchDeg: number
+  rollDeg: number
+  visible: boolean
+  convertedFromObj: boolean
+  vertexCount?: number
+}

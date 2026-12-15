@@ -1,194 +1,757 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { Viewer, UrlTemplateImageryProvider, Cartesian3, ScreenSpaceEventHandler, ScreenSpaceEventType, Cartographic, Math as CesiumMath, HeadingPitchRoll, Transforms, Entity, ConstantPositionProperty, ConstantProperty } from 'cesium'
+import { useEffect, useRef, useState } from 'react'
+import {
+  Viewer,
+  UrlTemplateImageryProvider,
+  Rectangle,
+  Cartesian3,
+  Color,
+  Geometry,
+  GeometryAttribute,
+  GeometryAttributes,
+  ComponentDatatype,
+  Primitive,
+  PerInstanceColorAppearance,
+  BoundingSphere,
+  GeometryInstance,
+  ColorGeometryInstanceAttribute,
+  PrimitiveType,
+  SingleTileImageryProvider,
+  PolygonHierarchy,
+  HeightReference,
+  Math as CesiumMath,
+  HeadingPitchRoll,
+  Transforms,
+  CustomDataSource
+} from 'cesium'
 import 'cesium/Build/Cesium/Widgets/widgets.css'
+import { fromArrayBuffer } from 'geotiff'
+import proj4 from 'proj4'
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js'
-import { LoadingManager } from 'three'
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
+import Gizmo3D from './Gizmo3D'
+import type {
+  EditorTool,
+  FeatureSelection,
+  GISLayer,
+  Placed3DModel,
+  ScenePreset
+} from '../types'
 
-type Props = { files: File[]; onStatus: (message: string) => void }
-type ModelItem = { id: string; name: string; entity: Entity; visible: boolean; heading: number; pitch: number; roll: number; scale: number; url: string }
-type Mode = 'move' | 'rotate' | 'scale'
+type Props = {
+  files: File[]
+  layers: GISLayer[]
+  models3D: Placed3DModel[]
+  selectedModelId: string | null
+  onSelectModel: (id: string | null) => void
+  onAdd3DModel: (model: Placed3DModel) => void
+  onUpdate3DModel: (id: string, patch: Partial<Placed3DModel>) => void
+  activeTool: EditorTool
+  scenePreset: ScenePreset
+  selectedFeature: FeatureSelection
+  onSelectFeature: (selection: FeatureSelection) => void
+  onTransformFeature: (
+    layerId: string,
+    featureIndex: number,
+    delta: { dLon?: number; dLat?: number; dExtrude?: number; dScale?: number; dRotate?: number }
+  ) => void
+  onCreateFeatureAt: (lon: number, lat: number, finishLineOrPoly?: boolean) => void
+  focusTarget: { lon: number; lat: number; alt?: number; seq: number } | null
+  onStatus: (message: string) => void
+}
 
-export default function CesiumViewer({ files, onStatus }: Props) {
+function projectToLonLat(x: number, y: number, epsg?: number): [number, number] {
+  if (epsg === 3857 || epsg === 102100 || epsg === 102113) {
+    const lon = (x / 20037508.34) * 180
+    const lat = (Math.atan(Math.exp((y / 20037508.34) * Math.PI)) * 360) / Math.PI - 90
+    return [lon, lat]
+  }
+  if (typeof epsg === 'number' && ((epsg >= 32601 && epsg <= 32660) || (epsg >= 32701 && epsg <= 32760))) {
+    const [lon, lat] = proj4(`EPSG:${epsg}`, 'EPSG:4326', [x, y])
+    return [lon, lat]
+  }
+  return [x, y]
+}
+
+function countObjectVertices(obj: any): number {
+  let total = 0
+  obj.traverse((child: any) => {
+    if (child.isMesh && child.geometry?.attributes?.position) {
+      total += child.geometry.attributes.position.count || 0
+    }
+  })
+  return total
+}
+
+async function addElevationGeoTiff(viewer: Viewer, file: File, onStatus: Props['onStatus']) {
+  const tiff = await fromArrayBuffer(await file.arrayBuffer())
+  const image = await tiff.getImage()
+  const width = image.getWidth()
+  const height = image.getHeight()
+  const bounds = image.getBoundingBox()
+  const keys = image.getGeoKeys() || {}
+  const epsg = keys.ProjectedCSTypeGeoKey || keys.GeographicTypeGeoKey
+  const [west, south] = projectToLonLat(bounds[0], bounds[1], epsg)
+  const [east, north] = projectToLonLat(bounds[2], bounds[3], epsg)
+  if (
+    ![west, south, east, north].every(Number.isFinite) ||
+    Math.abs(west) > 180 ||
+    Math.abs(east) > 180 ||
+    Math.abs(south) > 90 ||
+    Math.abs(north) > 90
+  ) {
+    throw new Error('GeoTIFF CRS tidak dikenali. Versi ini memerlukan koordinat EPSG:4326, EPSG:3857 atau UTM EPSG:326xx/327xx.')
+  }
+  const raster = (await image.readRasters({ interleave: true })) as unknown as ArrayLike<number>
+  const sampleCount = Math.min(width, height, 180)
+  const stepX = Math.max(1, Math.floor(width / sampleCount))
+  const stepY = Math.max(1, Math.floor(height / sampleCount))
+  const cols = Math.ceil(width / stepX)
+  const rows = Math.ceil(height / stepY)
+  const positions: number[] = []
+  const indices: number[] = []
+  const noData = image.getGDALNoData()
+  let min = Infinity
+  let max = -Infinity
+
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      const srcX = Math.min(width - 1, col * stepX)
+      const srcY = Math.min(height - 1, row * stepY)
+      const value = Number(raster[srcY * width + srcX])
+      const valid = Number.isFinite(value) && (noData === null || value !== noData)
+      if (valid) {
+        min = Math.min(min, value)
+        max = Math.max(max, value)
+      }
+      const lon = west + ((east - west) * srcX) / Math.max(1, width - 1)
+      const lat = north - ((north - south) * srcY) / Math.max(1, height - 1)
+      positions.push(lon, lat, valid ? value : 0)
+    }
+  }
+
+  for (let row = 0; row < rows - 1; row++) {
+    for (let col = 0; col < cols - 1; col++) {
+      const a = row * cols + col
+      const b = a + 1
+      const c = a + cols
+      const d = c + 1
+      indices.push(a, c, b, b, c, d)
+    }
+  }
+
+  if (!Number.isFinite(min) || !Number.isFinite(max)) {
+    throw new Error('Raster tiada nilai elevasi yang sah.')
+  }
+
+  const positionArray: number[] = []
+  for (let i = 0; i < positions.length; i += 3) {
+    const cart = Cartesian3.fromDegrees(positions[i], positions[i + 1], positions[i + 2])
+    positionArray.push(cart.x, cart.y, cart.z)
+  }
+
+  const geometryAttributes = new GeometryAttributes()
+  geometryAttributes.position = new GeometryAttribute({
+    componentDatatype: ComponentDatatype.DOUBLE,
+    componentsPerAttribute: 3,
+    values: new Float64Array(positionArray)
+  })
+
+  const geometry = new Geometry({
+    attributes: geometryAttributes,
+    indices: new Uint32Array(indices),
+    primitiveType: PrimitiveType.TRIANGLES,
+    boundingSphere: BoundingSphere.fromVertices(positionArray)
+  })
+
+  const primitive = new Primitive({
+    geometryInstances: new GeometryInstance({
+      geometry,
+      attributes: {
+        color: ColorGeometryInstanceAttribute.fromColor(Color.fromCssColorString('#38bdf8').withAlpha(0.88))
+      }
+    }),
+    appearance: new PerInstanceColorAppearance({ flat: true, translucent: true }),
+    asynchronous: true
+  })
+
+  viewer.scene.primitives.add(primitive)
+  viewer.camera.flyTo({
+    destination: Rectangle.fromDegrees(west, south, east, north),
+    duration: 1.2
+  })
+  onStatus(
+    `DTM Elevation loaded · ${width.toLocaleString()} × ${height.toLocaleString()} · ${min.toFixed(2)}–${max.toFixed(2)} m`
+  )
+}
+
+async function addOrthomosaic(viewer: Viewer, file: File, onStatus: Props['onStatus']) {
+  const tiff = await fromArrayBuffer(await file.arrayBuffer())
+  const image = await tiff.getImage()
+  const width = image.getWidth()
+  const height = image.getHeight()
+  const bounds = image.getBoundingBox()
+  const keys = image.getGeoKeys() || {}
+  const epsg = keys.ProjectedCSTypeGeoKey || keys.GeographicTypeGeoKey
+  const [west, south] = projectToLonLat(bounds[0], bounds[1], epsg)
+  const [east, north] = projectToLonLat(bounds[2], bounds[3], epsg)
+  if (
+    ![west, south, east, north].every(Number.isFinite) ||
+    Math.abs(west) > 180 ||
+    Math.abs(east) > 180 ||
+    Math.abs(south) > 90 ||
+    Math.abs(north) > 90
+  ) {
+    throw new Error('GeoTIFF CRS tidak dikenali. Versi ini memerlukan koordinat EPSG:4326, EPSG:3857 atau UTM EPSG:326xx/327xx.')
+  }
+  const raster = (await image.readRasters({ interleave: true })) as unknown as ArrayLike<number>
+  const samples = image.getSamplesPerPixel()
+  const canvas = document.createElement('canvas')
+  const scale = Math.min(1, 2048 / Math.max(width, height))
+  canvas.width = Math.max(1, Math.round(width * scale))
+  canvas.height = Math.max(1, Math.round(height * scale))
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('Canvas tidak dapat diwujudkan untuk orthomosaic.')
+  const output = context.createImageData(canvas.width, canvas.height)
+  let maxValue = 255
+  if (samples > 0 && Number(raster[0]) > 255) {
+    maxValue = 65535
+  }
+  for (let y = 0; y < canvas.height; y++) {
+    for (let x = 0; x < canvas.width; x++) {
+      const sx = Math.min(width - 1, Math.floor(x / scale))
+      const sy = Math.min(height - 1, Math.floor(y / scale))
+      const src = (sy * width + sx) * samples
+      const dst = (y * canvas.width + x) * 4
+      const normalize = (v: number) => Math.max(0, Math.min(255, Math.round((v / maxValue) * 255)))
+      output.data[dst] = normalize(Number(raster[src] ?? 0))
+      output.data[dst + 1] = normalize(Number(raster[src + Math.min(1, samples - 1)] ?? raster[src] ?? 0))
+      output.data[dst + 2] = normalize(Number(raster[src + Math.min(2, samples - 1)] ?? raster[src] ?? 0))
+      output.data[dst + 3] = 255
+    }
+  }
+  context.putImageData(output, 0, 0)
+  const imageUrl = canvas.toDataURL('image/png')
+  const provider = await SingleTileImageryProvider.fromUrl(imageUrl, {
+    rectangle: Rectangle.fromDegrees(west, south, east, north)
+  })
+  viewer.imageryLayers.addImageryProvider(provider)
+  viewer.camera.flyTo({ destination: Rectangle.fromDegrees(west, south, east, north), duration: 1.2 })
+  onStatus(`Orthomosaic loaded · ${width.toLocaleString()} × ${height.toLocaleString()} px`)
+}
+
+export default function CesiumViewer({
+  files,
+  layers,
+  models3D,
+  selectedModelId,
+  onSelectModel,
+  onAdd3DModel,
+  onUpdate3DModel,
+  activeTool,
+  scenePreset,
+  selectedFeature,
+  onSelectFeature,
+  onTransformFeature,
+  onCreateFeatureAt,
+  focusTarget,
+  onStatus
+}: Props) {
   const hostRef = useRef<HTMLDivElement>(null)
   const viewerRef = useRef<Viewer | null>(null)
-  const modelsRef = useRef<ModelItem[]>([])
-  const urlsRef = useRef<string[]>([])
-  const [models, setModels] = useState<ModelItem[]>([])
-  const [selected, setSelected] = useState('')
-  const [mode, setMode] = useState<Mode>('move')
-  const [dragging, setDragging] = useState(false)
-  const [gizmoPoint, setGizmoPoint] = useState<{x:number;y:number}|null>(null)
-  const selectedRef = useRef('')
-  const modeRef = useRef<Mode>('move')
-  const dragRef = useRef<{x:number;y:number;lon:number;lat:number;heading:number;scale:number}|null>(null)
-  const sync = () => setModels([...modelsRef.current])
+  const [viewerInstance, setViewerInstance] = useState<Viewer | null>(null)
+  const vectorDataSourceRef = useRef<CustomDataSource | null>(null)
+  const modelDataSourceRef = useRef<CustomDataSource | null>(null)
+  const objectUrlsRef = useRef<string[]>([])
+  const gizmoDraggingRef = useRef(false)
+
+  const dragRef = useRef<{
+    active: boolean
+    lastX: number
+    lastY: number
+    targetType: 'feature' | 'model'
+    layerId?: string
+    featureIndex?: number
+    modelId?: string
+  } | null>(null)
+
+  const activeToolRef = useRef(activeTool)
+  const onSelectFeatureRef = useRef(onSelectFeature)
+  const onSelectModelRef = useRef(onSelectModel)
+  const onTransformFeatureRef = useRef(onTransformFeature)
+  const onUpdate3DModelRef = useRef(onUpdate3DModel)
+  const onCreateFeatureAtRef = useRef(onCreateFeatureAt)
+
+  activeToolRef.current = activeTool
+  onSelectFeatureRef.current = onSelectFeature
+  onSelectModelRef.current = onSelectModel
+  onTransformFeatureRef.current = onTransformFeature
+  onUpdate3DModelRef.current = onUpdate3DModel
+  onCreateFeatureAtRef.current = onCreateFeatureAt
 
   useEffect(() => {
     if (!hostRef.current) return
-    const viewer = new Viewer(hostRef.current, { animation:false, timeline:false, geocoder:false, homeButton:true, sceneModePicker:true, navigationHelpButton:true, baseLayerPicker:false, fullscreenButton:true, infoBox:false, selectionIndicator:false })
-    viewer.imageryLayers.addImageryProvider(new UrlTemplateImageryProvider({ url:'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', subdomains:['a','b','c'], credit:'© OpenStreetMap contributors', maximumLevel:19 }))
-    viewer.camera.setView({ destination:Cartesian3.fromDegrees(101.9758,4.2105,900000) })
-    viewerRef.current = viewer
-    const updateGizmo = () => {
-      const item = modelsRef.current.find(m => m.id === selectedRef.current)
-      if (!item || !item.visible) { setGizmoPoint(null); return }
-      const pos = item.entity.position?.getValue(viewer.clock.currentTime)
-      if (!pos) { setGizmoPoint(null); return }
-      const win = viewer.scene.cartesianToCanvasCoordinates(pos)
-      if (win) setGizmoPoint({ x: win.x, y: win.y }); else setGizmoPoint(null)
-    }
-    const postRenderRemove = viewer.scene.postRender.addEventListener(updateGizmo)
-    const handler = new ScreenSpaceEventHandler(viewer.scene.canvas)
-    handler.setInputAction((event:any) => {
-      const picked = viewer.scene.pick(event.position)
-      const id = picked?.id?.id || picked?.id
-      const found = modelsRef.current.find(m => m.id === id)
-      if (found) { selectedRef.current = found.id; setSelected(found.id); onStatus(`Selected ${found.name} · ${modeRef.current.toUpperCase()} mode`) }
-    }, ScreenSpaceEventType.LEFT_CLICK)
-    handler.setInputAction((event:any) => {
-      const item = modelsRef.current.find(m=>m.id===selectedRef.current)
-      if (!item) return
-      const carto = viewer.camera.pickEllipsoid(event.position, viewer.scene.globe.ellipsoid)
-      if (!carto) return
-      const ll = Cartographic.fromCartesian(carto)
-      dragRef.current = { x:event.position.x, y:event.position.y, lon:CesiumMath.toDegrees(ll.longitude), lat:CesiumMath.toDegrees(ll.latitude), heading:item.heading, scale:item.scale }
-      setDragging(true)
-    }, ScreenSpaceEventType.LEFT_DOWN)
-    handler.setInputAction((event:any) => {
-      const item = modelsRef.current.find(m=>m.id===selectedRef.current)
-      const start = dragRef.current
-      if (!item || !start) return
-      if (modeRef.current === 'move') {
-        const cart = viewer.camera.pickEllipsoid(event.endPosition, viewer.scene.globe.ellipsoid)
-        if (cart) {
-          const p = Cartographic.fromCartesian(cart)
-          item.entity.position = new ConstantPositionProperty(Cartesian3.fromRadians(p.longitude,p.latitude,0))
-        }
-      } else if (modeRef.current === 'rotate') {
-        item.heading = start.heading + (event.endPosition.x-start.x)*0.01
-        const pos = item.entity.position?.getValue(viewer.clock.currentTime)
-        if (pos) item.entity.orientation = new ConstantProperty(Transforms.headingPitchRollQuaternion(pos,new HeadingPitchRoll(item.heading,0,0)))
-      } else {
-        item.scale = Math.max(0.01,Math.min(100,start.scale + (event.endPosition.y-start.y)*-0.01))
-        if (item.entity.model) item.entity.model.scale = new ConstantProperty(item.scale)
+    const viewer = new Viewer(hostRef.current, {
+      animation: false,
+      timeline: false,
+      geocoder: false,
+      homeButton: true,
+      sceneModePicker: true,
+      navigationHelpButton: false,
+      baseLayerPicker: false,
+      fullscreenButton: false,
+      infoBox: false,
+      selectionIndicator: true
+    })
+
+    viewer.imageryLayers.addImageryProvider(
+      new UrlTemplateImageryProvider({
+        url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+        subdomains: ['a', 'b', 'c'],
+        credit: '© OpenStreetMap contributors',
+        maximumLevel: 19
+      })
+    )
+
+    viewer.scene.globe.depthTestAgainstTerrain = false
+    viewer.camera.setView({
+      destination: Cartesian3.fromDegrees(101.505, 3.136, 2200),
+      orientation: {
+        heading: CesiumMath.toRadians(15),
+        pitch: CesiumMath.toRadians(-38),
+        roll: 0
       }
-      sync()
-    }, ScreenSpaceEventType.MOUSE_MOVE)
-    const end = () => { dragRef.current=null; setDragging(false) }
-    handler.setInputAction(end,ScreenSpaceEventType.LEFT_UP)
-    return () => { postRenderRemove(); handler.destroy(); viewer.destroy(); viewerRef.current=null; urlsRef.current.forEach(URL.revokeObjectURL); urlsRef.current=[] }
+    })
+
+    const vectorDs = new CustomDataSource('arcgis-pro-3d-vectors')
+    const modelDs = new CustomDataSource('arcgis-pro-3d-models')
+    viewer.dataSources.add(vectorDs)
+    viewer.dataSources.add(modelDs)
+    vectorDataSourceRef.current = vectorDs
+    modelDataSourceRef.current = modelDs
+
+    const canvas = viewer.scene.canvas
+
+    const pickLonLatAtScreen = (x: number, y: number): { lon: number; lat: number } | null => {
+      const ray = viewer.camera.getPickRay({ x, y } as any)
+      if (!ray) return null
+      const hit = viewer.scene.globe.pick(ray, viewer.scene)
+      if (!hit) return null
+      const carto = viewer.scene.globe.ellipsoid.cartesianToCartographic(hit)
+      if (!carto) return null
+      return {
+        lon: Number(CesiumMath.toDegrees(carto.longitude).toFixed(6)),
+        lat: Number(CesiumMath.toDegrees(carto.latitude).toFixed(6))
+      }
+    }
+
+    const handleMouseDown = (e: MouseEvent) => {
+      const rect = canvas.getBoundingClientRect()
+      const x = e.clientX - rect.left
+      const y = e.clientY - rect.top
+      const picked = viewer.scene.pick({ x, y } as any)
+
+      // Let Gizmo3D handle clicks on X/Y/Z/Center handles
+      if (picked?.id?._gizmoMeta) return
+
+      const tool = activeToolRef.current
+
+      if (tool === 'create-point' || tool === 'create-line' || tool === 'create-polygon') {
+        const hitPt = pickLonLatAtScreen(x, y)
+        if (hitPt) {
+          onCreateFeatureAtRef.current(hitPt.lon, hitPt.lat, e.detail >= 2)
+        }
+        return
+      }
+
+      const featMeta = picked?.id?._gisMeta
+      const modelMeta = picked?.id?._modelMeta
+
+      if (modelMeta && typeof modelMeta.modelId === 'string') {
+        onSelectModelRef.current(modelMeta.modelId)
+        onSelectFeatureRef.current(null)
+        if (tool === 'move' || tool === 'scale' || tool === 'rotate' || tool === 'extrude') {
+          dragRef.current = {
+            active: true,
+            lastX: x,
+            lastY: y,
+            targetType: 'model',
+            modelId: modelMeta.modelId
+          }
+          viewer.scene.screenSpaceCameraController.enableRotate = false
+          viewer.scene.screenSpaceCameraController.enableTranslate = false
+        }
+        return
+      }
+
+      if (featMeta && typeof featMeta.layerId === 'string' && typeof featMeta.featureIndex === 'number') {
+        onSelectFeatureRef.current({ layerId: featMeta.layerId, featureIndex: featMeta.featureIndex })
+        onSelectModelRef.current(null)
+        if (tool === 'move' || tool === 'extrude' || tool === 'scale' || tool === 'rotate') {
+          dragRef.current = {
+            active: true,
+            lastX: x,
+            lastY: y,
+            targetType: 'feature',
+            layerId: featMeta.layerId,
+            featureIndex: featMeta.featureIndex
+          }
+          viewer.scene.screenSpaceCameraController.enableRotate = false
+          viewer.scene.screenSpaceCameraController.enableTranslate = false
+        }
+      } else if (tool === 'select') {
+        onSelectFeatureRef.current(null)
+        onSelectModelRef.current(null)
+      }
+    }
+
+    const handleMouseMove = (e: MouseEvent) => {
+      if (gizmoDraggingRef.current) return
+      const drag = dragRef.current
+      if (!drag || !drag.active) return
+      const rect = canvas.getBoundingClientRect()
+      const x = e.clientX - rect.left
+      const y = e.clientY - rect.top
+      const dx = x - drag.lastX
+      const dy = y - drag.lastY
+      drag.lastX = x
+      drag.lastY = y
+      const tool = activeToolRef.current
+
+      if (drag.targetType === 'feature' && drag.layerId !== undefined && drag.featureIndex !== undefined) {
+        if (tool === 'move') {
+          onTransformFeatureRef.current(drag.layerId, drag.featureIndex, {
+            dLon: dx * 0.000025,
+            dLat: -dy * 0.000025
+          })
+        } else if (tool === 'extrude') {
+          onTransformFeatureRef.current(drag.layerId, drag.featureIndex, {
+            dExtrude: -dy * 1.4
+          })
+        } else if (tool === 'scale') {
+          onTransformFeatureRef.current(drag.layerId, drag.featureIndex, {
+            dScale: (dx - dy) * 0.004
+          })
+        } else if (tool === 'rotate') {
+          onTransformFeatureRef.current(drag.layerId, drag.featureIndex, {
+            dRotate: dx * 0.85
+          })
+        }
+      } else if (drag.targetType === 'model' && drag.modelId) {
+        if (tool === 'extrude') {
+          onUpdate3DModelRef.current(drag.modelId, { height: -dy * 1.5 })
+        } else if (tool === 'scale') {
+          onUpdate3DModelRef.current(drag.modelId, { scale: (dx - dy) * 0.01 })
+        } else if (tool === 'rotate') {
+          onUpdate3DModelRef.current(drag.modelId, { headingDeg: dx * 1.2 })
+        }
+      }
+    }
+
+    const handleMouseUp = () => {
+      if (dragRef.current?.active) {
+        dragRef.current = null
+        viewer.scene.screenSpaceCameraController.enableRotate = true
+        viewer.scene.screenSpaceCameraController.enableTranslate = true
+      }
+    }
+
+    canvas.addEventListener('mousedown', handleMouseDown)
+    window.addEventListener('mousemove', handleMouseMove)
+    window.addEventListener('mouseup', handleMouseUp)
+
+    viewerRef.current = viewer
+    setViewerInstance(viewer)
+    onStatus('3D Scene Editor + XYZ Gizmo ready')
+
+    return () => {
+      canvas.removeEventListener('mousedown', handleMouseDown)
+      window.removeEventListener('mousemove', handleMouseMove)
+      window.removeEventListener('mouseup', handleMouseUp)
+      viewer.destroy()
+      viewerRef.current = null
+      setViewerInstance(null)
+      objectUrlsRef.current.forEach((url) => URL.revokeObjectURL(url))
+      objectUrlsRef.current = []
+    }
   }, [onStatus])
 
-  useEffect(()=>{ modeRef.current=mode },[mode])
-  useEffect(()=>{ selectedRef.current=selected },[selected])
+  useEffect(() => {
+    const viewer = viewerRef.current
+    if (!viewer || !focusTarget) return
+    viewer.camera.flyTo({
+      destination: Cartesian3.fromDegrees(focusTarget.lon, focusTarget.lat, focusTarget.alt ?? 900),
+      duration: 1.0
+    })
+  }, [focusTarget])
 
   useEffect(() => {
-    const viewer=viewerRef.current
-    if (!viewer || !files.length) return
-    let cancelled=false
-    const load=async()=>{
-      for (const file of files) {
-        const ext=file.name.toLowerCase().split('.').pop()
-        if (!['glb','gltf','obj'].includes(ext||'')) continue
-        if (modelsRef.current.some(m=>m.name===file.name)) continue
-        try {
-          let url=''
-          if (ext==='obj') {
-            const objText=await file.text()
-            const base=file.name.replace(/\.obj$/i,'').toLowerCase()
-            const mtlFile=files.find(f=>f.name.toLowerCase()===`${base}.mtl`)
-            const manager=new LoadingManager()
-            const textureFiles=files.filter(f=>/\.(jpg|jpeg|png|webp)$/i.test(f.name))
-            const textureUrls=new Map<string,string>()
-            textureFiles.forEach(texture=>{const textureUrl=URL.createObjectURL(texture);urlsRef.current.push(textureUrl);textureUrls.set(texture.name.toLowerCase(),textureUrl)})
-            manager.setURLModifier((requested: string)=>{const key=requested.split(/[\\/]/).pop()?.toLowerCase()||'';return textureUrls.get(key)||requested})
-            let loader=new OBJLoader()
-            if (mtlFile) {
-              const materials=new MTLLoader(manager).parse(await mtlFile.text(),'')
-              materials.preload()
-              ;(loader as unknown as { setMaterials: (value: typeof materials) => void }).setMaterials(materials)
+    const viewer = viewerRef.current
+    if (!viewer) return
+    if (scenePreset === 'terrain-dtm') {
+      viewer.scene.verticalExaggeration = 1.75
+    } else {
+      viewer.scene.verticalExaggeration = 1.0
+    }
+  }, [scenePreset])
+
+  useEffect(() => {
+    const ds = vectorDataSourceRef.current
+    if (!ds) return
+    ds.entities.removeAll()
+
+    layers.forEach((layer) => {
+      if (!layer.visible) return
+      const alpha = Math.max(0.12, Math.min(1, layer.opacity ?? 0.75))
+      const baseColor = Color.fromCssColorString(layer.color || '#2587c8').withAlpha(alpha)
+      const outlineColor = Color.fromCssColorString(layer.color || '#2587c8').withAlpha(0.98)
+      const defaultExtrude = layer.extrusionHeight ?? 30
+      const elevOffset = layer.elevationOffset ?? 0
+
+      layer.data.features.forEach((feature, fIdx) => {
+        const geom = feature.geometry
+        if (!geom) return
+        const isSelected =
+          selectedFeature?.layerId === layer.id && selectedFeature?.featureIndex === fIdx
+        const props = feature.properties || {}
+        const rawHeight =
+          typeof props.height_m === 'number'
+            ? props.height_m
+            : typeof props.extrude === 'number'
+              ? props.extrude
+              : defaultExtrude
+        const effectiveExtrude = Math.max(1, rawHeight)
+
+        if (geom.type === 'Polygon') {
+          const ring = (geom.coordinates?.[0] || []) as [number, number][]
+          if (ring.length >= 3) {
+            const positions = ring.map(([lon, lat]) => Cartesian3.fromDegrees(lon, lat, elevOffset))
+            const ent = ds.entities.add({
+              name: String(props.site || props.name || `${layer.name} #${fIdx + 1}`),
+              polygon: {
+                hierarchy: new PolygonHierarchy(positions),
+                material: isSelected
+                  ? Color.fromCssColorString('#f59e0b').withAlpha(0.88)
+                  : baseColor,
+                extrudedHeight: elevOffset + effectiveExtrude,
+                height: elevOffset,
+                outline: true,
+                outlineColor: isSelected ? Color.WHITE : outlineColor
+              }
+            })
+            ;(ent as any)._gisMeta = { layerId: layer.id, featureIndex: fIdx }
+          }
+        } else if (geom.type === 'LineString') {
+          const coords = (geom.coordinates || []) as [number, number][]
+          if (coords.length >= 2) {
+            const positions = coords.map(([lon, lat]) =>
+              Cartesian3.fromDegrees(lon, lat, elevOffset + Math.max(10, effectiveExtrude * 0.45))
+            )
+            const ent = ds.entities.add({
+              name: String(props.site || props.name || `Line #${fIdx + 1}`),
+              polyline: {
+                positions,
+                width: isSelected ? 5 : 3.5,
+                material: isSelected ? Color.fromCssColorString('#f59e0b') : outlineColor
+              }
+            })
+            ;(ent as any)._gisMeta = { layerId: layer.id, featureIndex: fIdx }
+          }
+        } else if (geom.type === 'Point') {
+          const [lon, lat] = (geom.coordinates || [101.505, 3.14]) as [number, number]
+          const ent = ds.entities.add({
+            name: String(props.site || props.name || `Point #${fIdx + 1}`),
+            position: Cartesian3.fromDegrees(lon, lat, elevOffset + 14),
+            point: {
+              pixelSize: isSelected ? 16 : 12,
+              color: isSelected ? Color.fromCssColorString('#f59e0b') : outlineColor,
+              outlineColor: Color.WHITE,
+              outlineWidth: 2,
+              heightReference: HeightReference.NONE
             }
-            const object=loader.parse(objText)
-            const exporter=new GLTFExporter()
-            const gltf=await exporter.parseAsync(object,{binary:true,onlyVisible:true,embedImages:true})
-            if (!(gltf instanceof ArrayBuffer)) throw new Error('OBJ conversion did not produce binary GLB.')
-            const result=gltf
-            url=URL.createObjectURL(new Blob([result],{type:'model/gltf-binary'}))
-          } else url=URL.createObjectURL(file)
-          if (cancelled) { URL.revokeObjectURL(url); return }
-          urlsRef.current.push(url)
-          const id=`model-${Date.now()}-${Math.random().toString(36).slice(2,7)}`
-          const entity=viewer.entities.add({ id, name:file.name, position:new ConstantPositionProperty(Cartesian3.fromDegrees(101.9758,4.2105,0)), orientation:new ConstantProperty(Transforms.headingPitchRollQuaternion(Cartesian3.fromDegrees(101.9758,4.2105,0),new HeadingPitchRoll(0,0,0))), model:{uri:url,scale:new ConstantProperty(1), minimumPixelSize:48, maximumScale:10000} })
-          const item:ModelItem={id,name:file.name,entity,visible:true,heading:0,pitch:0,roll:0,scale:1,url}
-          modelsRef.current.push(item); sync()
-          viewer.camera.flyTo({destination:Cartesian3.fromDegrees(101.9758,4.2105,1800),duration:1.2})
-          onStatus(`3D model added: ${file.name}. Select it in Map Contents, then drag on the globe to edit.`)
-        } catch(err) { onStatus(err instanceof Error?err.message:`Unable to load ${file.name}`) }
+          })
+          ;(ent as any)._gisMeta = { layerId: layer.id, featureIndex: fIdx }
+        }
+      })
+    })
+  }, [layers, selectedFeature])
+
+  useEffect(() => {
+    const ds = modelDataSourceRef.current
+    if (!ds) return
+    ds.entities.removeAll()
+
+    models3D.forEach((m) => {
+      if (!m.visible) return
+      const pos = Cartesian3.fromDegrees(m.lon, m.lat, m.height)
+      const hpr = new HeadingPitchRoll(
+        CesiumMath.toRadians(m.headingDeg),
+        CesiumMath.toRadians(m.pitchDeg),
+        CesiumMath.toRadians(m.rollDeg)
+      )
+      const orientation = Transforms.headingPitchRollQuaternion(pos, hpr)
+      const isSel = selectedModelId === m.id
+
+      const ent = ds.entities.add({
+        name: m.name,
+        position: pos,
+        orientation,
+        model: {
+          uri: m.glbUrl,
+          scale: m.scale,
+          silhouetteColor: isSel ? Color.fromCssColorString('#f59e0b') : Color.TRANSPARENT,
+          silhouetteSize: isSel ? 3 : 0
+        }
+      })
+      ;(ent as any)._modelMeta = { modelId: m.id }
+    })
+  }, [models3D, selectedModelId])
+
+  useEffect(() => {
+    const viewer = viewerRef.current
+    if (!viewer || files.length === 0) return
+
+    const objFile = files.find((item) => item.name.toLowerCase().endsWith('.obj'))
+    const mtlFile = files.find((item) => item.name.toLowerCase().endsWith('.mtl'))
+    const file = objFile || files[0]
+    let cancelled = false
+
+    const run = async () => {
+      try {
+        onStatus(`Processing ${file.name}…`)
+        const name = file.name.toLowerCase()
+
+        if (name.endsWith('.tif') || name.endsWith('.tiff')) {
+          const tiff = await fromArrayBuffer(await file.arrayBuffer())
+          const image = await tiff.getImage()
+          const samples = image.getSamplesPerPixel()
+          if (cancelled) return
+          if (samples >= 3) await addOrthomosaic(viewer, file, onStatus)
+          else await addElevationGeoTiff(viewer, file, onStatus)
+        } else if (name.endsWith('.glb') || name.endsWith('.gltf')) {
+          const url = URL.createObjectURL(file)
+          objectUrlsRef.current.push(url)
+          if (cancelled) return
+          const id = `model-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+          onAdd3DModel({
+            id,
+            name: file.name,
+            sourceName: file.name,
+            glbUrl: url,
+            lon: 101.505,
+            lat: 3.138,
+            height: 0,
+            scale: 1,
+            headingDeg: 0,
+            pitchDeg: 0,
+            rollDeg: 0,
+            visible: true,
+            convertedFromObj: false
+          })
+          onSelectModel(id)
+          viewer.camera.flyTo({
+            destination: Cartesian3.fromDegrees(101.505, 3.138, 650),
+            duration: 1.1
+          })
+          onStatus(`Loaded 3D model: ${file.name}`)
+        } else if (name.endsWith('.obj')) {
+          onStatus(`Auto-converting OBJ → GLB: ${file.name}…`)
+          const objText = await file.text()
+          const loader = new OBJLoader()
+
+          if (mtlFile) {
+            try {
+              const mtlText = await mtlFile.text()
+              const mtlLoader = new MTLLoader()
+              const materials = mtlLoader.parse(mtlText, '')
+              materials.preload()
+              loader.setMaterials(materials)
+            } catch {
+              // Proceed with geometry conversion if MTL parsing has unsupported paths
+            }
+          }
+
+          const object = loader.parse(objText)
+          const vertexCount = countObjectVertices(object)
+          const exporter = new GLTFExporter()
+          const glb = (await exporter.parseAsync(object, {
+            binary: true,
+            onlyVisible: true
+          })) as ArrayBuffer
+          const convertedBlob = new Blob([glb], { type: 'model/gltf-binary' })
+          const convertedUrl = URL.createObjectURL(convertedBlob)
+          objectUrlsRef.current.push(convertedUrl)
+          if (cancelled) return
+
+          const baseName = file.name.replace(/\.obj$/i, '')
+          const id = `obj-glb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+          onAdd3DModel({
+            id,
+            name: `${baseName}.glb`,
+            sourceName: file.name,
+            glbUrl: convertedUrl,
+            lon: 101.505,
+            lat: 3.138,
+            height: 0,
+            scale: 1,
+            headingDeg: 0,
+            pitchDeg: 0,
+            rollDeg: 0,
+            visible: true,
+            convertedFromObj: true,
+            vertexCount
+          })
+          onSelectModel(id)
+          viewer.camera.flyTo({
+            destination: Cartesian3.fromDegrees(101.505, 3.138, 650),
+            duration: 1.1
+          })
+          onStatus(
+            `OBJ Auto-Converted to GLB (${vertexCount.toLocaleString()} vertices) · Ready to position, scale & rotate`
+          )
+        } else if (name.endsWith('.json') && file.size < 5_000_000) {
+          const text = await file.text()
+          const parsed = JSON.parse(text)
+          if (parsed.asset && parsed.root) {
+            throw new Error(
+              '3D Tileset JSON perlu dihoskan bersama folder assets dan dimuatkan melalui URL.'
+            )
+          }
+          throw new Error('Untuk model 3D gunakan .glb, .gltf atau .obj (auto-convert).')
+        } else {
+          throw new Error(
+            'Format 3D belum disokong. Gunakan .obj, .glb, .gltf atau .tif/.tiff.'
+          )
+        }
+      } catch (error) {
+        if (!cancelled) {
+          onStatus(error instanceof Error ? error.message : 'Failed to load 3D asset.')
+        }
       }
     }
-    void load()
-    return ()=>{cancelled=true}
-  },[files,onStatus])
 
-  const update=()=>sync()
-  const toggle=(id:string)=>{ const m=modelsRef.current.find(x=>x.id===id); if(m){m.visible=!m.visible;m.entity.show=m.visible;update()} }
-  const remove=(id:string)=>{const i=modelsRef.current.findIndex(x=>x.id===id);if(i>=0){const m=modelsRef.current[i];viewerRef.current?.entities.remove(m.entity);URL.revokeObjectURL(m.url);urlsRef.current=urlsRef.current.filter(u=>u!==m.url);modelsRef.current.splice(i,1);if(selectedRef.current===id){selectedRef.current='';setSelected('')}update();onStatus(`Removed ${m.name}`)}}
-  const rename=(id:string)=>{const m=modelsRef.current.find(x=>x.id===id);if(!m)return;const name=window.prompt('New model name',m.name);if(name?.trim()){m.name=name.trim();m.entity.name=m.name;update()}}
-  const focus=(m:ModelItem)=>{const p=m.entity.position?.getValue(viewerRef.current!.clock.currentTime);if(p){const destination=Cartesian3.add(p,new Cartesian3(1200,1200,1200),new Cartesian3());viewerRef.current?.camera.flyTo({destination,duration:0.8})}}
-  const beginGizmoDrag = (event: ReactPointerEvent<HTMLButtonElement>, axis: 'x'|'y'|'z'|'rx'|'ry'|'rz'|'scale') => {
-    event.preventDefault(); event.stopPropagation()
-    const item = modelsRef.current.find(m => m.id === selectedRef.current)
-    if (!item) return
-    const startX = event.clientX, startY = event.clientY, startHeading = item.heading, startPitch = item.pitch, startRoll = item.roll, startScale = item.scale
-    const startPos = item.entity.position?.getValue(viewerRef.current!.clock.currentTime)
-    const startCarto = startPos ? Cartographic.fromCartesian(startPos) : null
-    const move = (e: globalThis.PointerEvent) => {
-      const dx = e.clientX-startX, dy = e.clientY-startY
-      if (axis === 'rz' || axis === 'rx' || axis === 'ry') {
-        const amount = (axis === 'rx' ? dy : dx) * 0.01
-        item.heading = startHeading + (axis === 'rz' ? amount : 0)
-        item.pitch = startPitch + (axis === 'rx' ? amount : 0)
-        item.roll = startRoll + (axis === 'ry' ? amount : 0)
-        const pos = item.entity.position?.getValue(viewerRef.current!.clock.currentTime)
-        if (pos) item.entity.orientation = new ConstantProperty(Transforms.headingPitchRollQuaternion(pos,new HeadingPitchRoll(item.heading,item.pitch,item.roll)))
-      } else if (axis === 'scale') {
-        item.scale = Math.max(0.01, Math.min(100, startScale * Math.exp(-dy*0.01)))
-        if (item.entity.model) item.entity.model.scale = new ConstantProperty(item.scale)
-      } else if (startPos) {
-        const metres = (axis === 'x' ? dx : axis === 'y' ? -dy : -dy) * 2
-        const offset = axis === 'x' ? new Cartesian3(metres,0,0) : axis === 'y' ? new Cartesian3(0,metres,0) : new Cartesian3(0,0,metres)
-        item.entity.position = new ConstantPositionProperty(Cartesian3.add(startPos, offset, new Cartesian3()))
-      }
-      sync()
+    void run()
+    return () => {
+      cancelled = true
     }
-    const up = () => { window.removeEventListener('pointermove',move); window.removeEventListener('pointerup',up); setDragging(false) }
-    setDragging(true); window.addEventListener('pointermove',move); window.addEventListener('pointerup',up,{once:true})
-  }
+  }, [files, onAdd3DModel, onSelectModel, onStatus])
 
-  return <div className="relative h-full w-full">
-    <div ref={hostRef} className="absolute inset-0" />
-    {selected && gizmoPoint && <div className="pointer-events-none absolute z-[550]" style={{left:gizmoPoint.x,top:gizmoPoint.y,transform:'translate(-50%,-50%)'}}>
-      <div className="relative h-48 w-48 rounded-full border border-white/25 bg-slate-900/10 shadow-[0_0_28px_rgba(56,189,248,.24)]">
-        <div className="absolute inset-5 rounded-full border-2 border-sky-300/70" />
-        <div className="absolute inset-10 rounded-full border-2 border-violet-300/70 rotate-45" />
-        <div className="absolute left-1/2 top-1/2 h-20 w-20 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/70 bg-slate-900/70" />
-        <button title="Move X" onPointerDown={e=>beginGizmoDrag(e,'x')} className="pointer-events-auto absolute left-1/2 top-1/2 h-1 w-[88px] origin-left -translate-y-1/2 bg-red-500 after:absolute after:-right-1 after:-top-[5px] after:border-y-[6px] after:border-y-transparent after:border-l-[10px] after:border-l-red-500" />
-        <button title="Move Y" onPointerDown={e=>beginGizmoDrag(e,'y')} className="pointer-events-auto absolute left-1/2 top-1/2 h-[88px] w-1 origin-top -translate-x-1/2 bg-green-500 after:absolute after:-left-[5px] after:-top-1 after:border-x-[6px] after:border-x-transparent after:border-b-[10px] after:border-b-green-500" />
-        <button title="Move Z" onPointerDown={e=>beginGizmoDrag(e,'z')} className="pointer-events-auto absolute left-[72%] top-[72%] h-1 w-14 rotate-[-45deg] bg-blue-500" />
-        <button title="Rotate X" onPointerDown={e=>beginGizmoDrag(e,'rx')} className="pointer-events-auto absolute left-1/2 -top-2 h-5 w-5 -translate-x-1/2 rounded-full border-2 border-white bg-red-500 shadow-lg" />
-        <button title="Rotate Y" onPointerDown={e=>beginGizmoDrag(e,'ry')} className="pointer-events-auto absolute -right-2 top-1/2 h-5 w-5 -translate-y-1/2 rounded-full border-2 border-white bg-green-500 shadow-lg" />
-        <button title="Rotate Z" onPointerDown={e=>beginGizmoDrag(e,'rz')} className="pointer-events-auto absolute left-1/2 -bottom-2 h-5 w-5 -translate-x-1/2 rounded-full border-2 border-white bg-sky-500 shadow-lg" />
-        <button title="Uniform scale" onPointerDown={e=>beginGizmoDrag(e,'scale')} className="pointer-events-auto absolute -left-2 top-1/2 h-5 w-5 -translate-y-1/2 rounded-full border-2 border-white bg-amber-400 shadow-lg" />
-      </div>
-      <div className="pointer-events-none absolute left-1/2 top-full mt-2 -translate-x-1/2 whitespace-nowrap rounded bg-slate-950/90 px-2 py-1 text-[9px] text-white">Move XYZ · Rotate XYZ · Uniform Scale</div>
-    </div>}
-    <div className="absolute top-3 left-3 z-[600] w-[270px] max-h-[55%] overflow-auto rounded-xl border border-slate-600 bg-slate-950/90 p-3 text-white shadow-xl backdrop-blur">
-      <div className="mb-3 flex items-center justify-between"><div><div className="text-xs font-bold tracking-wide">3D MODEL CONTENTS</div><div className="text-[10px] text-slate-400">{models.length} model(s)</div></div><span className="rounded bg-sky-500/20 px-2 py-1 text-[9px] text-sky-200">EDITOR</span></div>
-      {models.length===0?<div className="rounded-lg border border-dashed border-slate-600 p-4 text-center text-[11px] text-slate-400">Upload GLB / GLTF / OBJ to add a 3D model.</div>:models.map(m=><div key={m.id} className={`mb-2 rounded-lg border p-2 ${selected===m.id?'border-sky-400 bg-sky-900/40':'border-slate-700 bg-slate-900/60'}`}><div className="flex items-center gap-2"><button onClick={()=>toggle(m.id)} className="text-slate-300">{m.visible?'◉':'○'}</button><button onClick={()=>{setSelected(m.id);selectedRef.current=m.id;focus(m)}} className="min-w-0 flex-1 truncate text-left text-[11px] font-semibold">{m.name}</button><button title="Rename" onClick={()=>rename(m.id)} className="text-slate-400">✎</button><button title="Delete" onClick={()=>remove(m.id)} className="text-rose-300">×</button></div><div className="mt-1 pl-6 text-[9px] text-slate-500">{selected===m.id?'Selected':'Click name to select'}</div></div>)}
-      <div className="mt-3 border-t border-slate-700 pt-3"><div className="mb-2 text-[10px] font-semibold text-slate-300">TRANSFORM TOOL</div><div className="grid grid-cols-3 gap-1">{(['move','rotate','scale'] as Mode[]).map(v=><button key={v} onClick={()=>setMode(v)} className={`rounded-md px-2 py-2 text-[10px] font-semibold capitalize ${mode===v?'bg-sky-600 text-white':'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}>{v}</button>)}</div><div className="mt-2 text-[9px] leading-relaxed text-slate-400">{mode==='move'?'Drag on the globe to reposition selected model.':mode==='rotate'?'Drag X/Y/Z handles to rotate around each axis.':'Drag the scale handle to resize uniformly.'}</div><button onClick={()=>{const m=modelsRef.current.find(x=>x.id===selected);if(!m)return; m.heading=0;m.pitch=0;m.roll=0;m.scale=1;const resetPosition=Cartesian3.fromDegrees(101.9758,4.2105,0);m.entity.position=new ConstantPositionProperty(resetPosition);m.entity.orientation=new ConstantProperty(Transforms.headingPitchRollQuaternion(resetPosition,new HeadingPitchRoll(0,0,0)));if(m.entity.model)m.entity.model.scale=new ConstantProperty(1);sync()}} disabled={!selected} className="mt-2 w-full rounded-md border border-slate-600 px-2 py-2 text-[10px] text-slate-300 disabled:opacity-40">Reset transform</button></div>
+  return (
+    <div ref={hostRef} className="h-full w-full">
+      <Gizmo3D
+        viewer={viewerInstance}
+        layers={layers}
+        models3D={models3D}
+        selectedFeature={selectedFeature}
+        selectedModelId={selectedModelId}
+        activeTool={activeTool}
+        onTransformFeature={onTransformFeature}
+        onUpdate3DModel={onUpdate3DModel}
+        onDragStateChange={dragging => {
+          gizmoDraggingRef.current = dragging
+        }}
+        onStatus={onStatus}
+      />
     </div>
-    <div className="absolute bottom-3 right-3 z-[600] rounded-lg bg-slate-950/85 px-3 py-2 text-[10px] text-white shadow">{dragging?'Editing model…':selected?'Model selected · drag to edit':'Select a model to start editing'}</div>
-  </div>
+  )
 }
