@@ -104,11 +104,11 @@ export default function CesiumViewer({ files, onStatus }: Props) {
             const textureUrls=new Map<string,string>()
             textureFiles.forEach(texture=>{const textureUrl=URL.createObjectURL(texture);urlsRef.current.push(textureUrl);textureUrls.set(texture.name.toLowerCase(),textureUrl)})
             manager.setURLModifier((requested: string)=>{const key=requested.split(/[\\/]/).pop()?.toLowerCase()||'';return textureUrls.get(key)||requested})
-            let loader=new OBJLoader(manager)
+            let loader=new OBJLoader()
             if (mtlFile) {
               const materials=new MTLLoader(manager).parse(await mtlFile.text(),'')
               materials.preload()
-              loader.setMaterials(materials)
+              ;(loader as unknown as { setMaterials: (value: typeof materials) => void }).setMaterials(materials)
             }
             const object=loader.parse(objText)
             const exporter=new GLTFExporter()
