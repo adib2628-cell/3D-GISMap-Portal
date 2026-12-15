@@ -1,267 +1,138 @@
-import { useEffect, useRef } from 'react'
-import {
-  Viewer, UrlTemplateImageryProvider, Rectangle, Cartesian3, Color,
-  Geometry, GeometryAttribute, GeometryAttributes, ComponentDatatype,
-  Primitive, PerInstanceColorAppearance, BoundingSphere, GeometryInstance,
-  ColorGeometryInstanceAttribute, PrimitiveType,
-  SingleTileImageryProvider
-} from 'cesium'
+import { useEffect, useRef, useState } from 'react'
+import { Viewer, UrlTemplateImageryProvider, Cartesian3, ScreenSpaceEventHandler, ScreenSpaceEventType, Cartographic, Math as CesiumMath, HeadingPitchRoll, Transforms, Color, Entity } from 'cesium'
 import 'cesium/Build/Cesium/Widgets/widgets.css'
-import { fromArrayBuffer } from 'geotiff'
-import proj4 from 'proj4'
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
+import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js'
+import { LoadingManager } from 'three'
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 
-type Props = {
-  files: File[]
-  onStatus: (message: string) => void
-}
-
-function projectToLonLat(x: number, y: number, epsg?: number): [number, number] {
-  if (epsg === 3857 || epsg === 102100 || epsg === 102113) {
-    const lon = x / 20037508.34 * 180
-    const lat = Math.atan(Math.exp(y / 20037508.34 * Math.PI)) * 360 / Math.PI - 90
-    return [lon, lat]
-  }
-  if (typeof epsg === 'number' && ((epsg >= 32601 && epsg <= 32660) || (epsg >= 32701 && epsg <= 32760))) {
-    const [lon, lat] = proj4(`EPSG:${epsg}`, 'EPSG:4326', [x, y])
-    return [lon, lat]
-  }
-  return [x, y]
-}
-
-async function addElevationGeoTiff(viewer: Viewer, file: File, onStatus: Props['onStatus']) {
-  const tiff = await fromArrayBuffer(await file.arrayBuffer())
-  const image = await tiff.getImage()
-  const width = image.getWidth()
-  const height = image.getHeight()
-  const bounds = image.getBoundingBox()
-  const keys = image.getGeoKeys() || {}
-  const epsg = keys.ProjectedCSTypeGeoKey || keys.GeographicTypeGeoKey
-  const [west, south] = projectToLonLat(bounds[0], bounds[1], epsg)
-  const [east, north] = projectToLonLat(bounds[2], bounds[3], epsg)
-  if (![west, south, east, north].every(Number.isFinite) || Math.abs(west) > 180 || Math.abs(east) > 180 || Math.abs(south) > 90 || Math.abs(north) > 90) {
-    throw new Error('GeoTIFF CRS tidak dikenali. Versi ini memerlukan koordinat EPSG:4326 atau EPSG:3857.')
-  }
-  const raster = await image.readRasters({ interleave: true }) as unknown as ArrayLike<number>
-  const sampleCount = Math.min(width, height, 180)
-  const stepX = Math.max(1, Math.floor(width / sampleCount))
-  const stepY = Math.max(1, Math.floor(height / sampleCount))
-  const cols = Math.ceil(width / stepX)
-  const rows = Math.ceil(height / stepY)
-  const positions: number[] = []
-  const indices: number[] = []
-  const values: number[] = []
-  const noData = image.getGDALNoData()
-  let min = Infinity, max = -Infinity
-  for (let row = 0; row < rows; row++) {
-    for (let col = 0; col < cols; col++) {
-      const srcX = Math.min(width - 1, col * stepX)
-      const srcY = Math.min(height - 1, row * stepY)
-      const value = Number(raster[srcY * width + srcX])
-      const valid = Number.isFinite(value) && (noData === null || value !== noData)
-      values.push(valid ? value : 0)
-      if (valid) { min = Math.min(min, value); max = Math.max(max, value) }
-      const lon = west + (east - west) * srcX / Math.max(1, width - 1)
-      const lat = north - (north - south) * srcY / Math.max(1, height - 1)
-      positions.push(lon, lat, valid ? value : 0)
-    }
-  }
-  for (let row = 0; row < rows - 1; row++) {
-    for (let col = 0; col < cols - 1; col++) {
-      const a = row * cols + col
-      const b = a + 1
-      const c = a + cols
-      const d = c + 1
-      indices.push(a, c, b, b, c, d)
-    }
-  }
-  if (!Number.isFinite(min) || !Number.isFinite(max)) throw new Error('Raster tiada nilai elevasi yang sah.')
-  const positionArray: number[] = []
-  for (let i = 0; i < positions.length; i += 3) {
-    const cart = Cartesian3.fromDegrees(positions[i], positions[i + 1], positions[i + 2])
-    positionArray.push(cart.x, cart.y, cart.z)
-  }
-  const geometryAttributes = new GeometryAttributes()
-  geometryAttributes.position = new GeometryAttribute({
-    componentDatatype: ComponentDatatype.DOUBLE,
-    componentsPerAttribute: 3,
-    values: new Float64Array(positionArray)
-  })
-  const geometry = new Geometry({
-    attributes: geometryAttributes,
-    indices: new Uint32Array(indices),
-    primitiveType: PrimitiveType.TRIANGLES,
-    boundingSphere: BoundingSphere.fromVertices(positionArray)
-  })
-  const primitive = new Primitive({
-    geometryInstances: new GeometryInstance({
-      geometry,
-      attributes: {
-        color: ColorGeometryInstanceAttribute.fromColor(Color.fromCssColorString('#4d91c6'))
-      }
-    }),
-    appearance: new PerInstanceColorAppearance({ flat: true, translucent: false }),
-    asynchronous: true
-  })
-  viewer.scene.primitives.add(primitive)
-  viewer.camera.flyTo({
-    destination: Rectangle.fromDegrees(west, south, east, north),
-    duration: 1.5
-  })
-  onStatus(`3D elevation surface loaded · ${width.toLocaleString()} × ${height.toLocaleString()} · range ${min.toFixed(2)}–${max.toFixed(2)} m. Display is sampled for browser performance.`)
-}
-
-async function addOrthomosaic(viewer: Viewer, file: File, onStatus: Props['onStatus']) {
-  const tiff = await fromArrayBuffer(await file.arrayBuffer())
-  const image = await tiff.getImage()
-  const width = image.getWidth()
-  const height = image.getHeight()
-  const bounds = image.getBoundingBox()
-  const keys = image.getGeoKeys() || {}
-  const epsg = keys.ProjectedCSTypeGeoKey || keys.GeographicTypeGeoKey
-  const [west, south] = projectToLonLat(bounds[0], bounds[1], epsg)
-  const [east, north] = projectToLonLat(bounds[2], bounds[3], epsg)
-  if (![west, south, east, north].every(Number.isFinite) || Math.abs(west) > 180 || Math.abs(east) > 180 || Math.abs(south) > 90 || Math.abs(north) > 90) {
-    throw new Error('GeoTIFF CRS tidak dikenali. Versi ini memerlukan koordinat EPSG:4326 atau EPSG:3857.')
-  }
-  const raster = await image.readRasters({ interleave: true }) as unknown as ArrayLike<number>
-  const samples = image.getSamplesPerPixel()
-  const canvas = document.createElement('canvas')
-  const scale = Math.min(1, 2048 / Math.max(width, height))
-  canvas.width = Math.max(1, Math.round(width * scale))
-  canvas.height = Math.max(1, Math.round(height * scale))
-  const context = canvas.getContext('2d')
-  if (!context) throw new Error('Canvas tidak dapat diwujudkan untuk orthomosaic.')
-  const output = context.createImageData(canvas.width, canvas.height)
-  let maxValue = 255
-  if (samples > 0) {
-    const sample = Number(raster[0])
-    if (sample > 255) maxValue = 65535
-  }
-  for (let y = 0; y < canvas.height; y++) {
-    for (let x = 0; x < canvas.width; x++) {
-      const sx = Math.min(width - 1, Math.floor(x / scale))
-      const sy = Math.min(height - 1, Math.floor(y / scale))
-      const src = (sy * width + sx) * samples
-      const dst = (y * canvas.width + x) * 4
-      const normalize = (v: number) => Math.max(0, Math.min(255, Math.round(v / maxValue * 255)))
-      output.data[dst] = normalize(Number(raster[src] ?? 0))
-      output.data[dst + 1] = normalize(Number(raster[src + Math.min(1, samples - 1)] ?? raster[src] ?? 0))
-      output.data[dst + 2] = normalize(Number(raster[src + Math.min(2, samples - 1)] ?? raster[src] ?? 0))
-      output.data[dst + 3] = 255
-    }
-  }
-  context.putImageData(output, 0, 0)
-  const imageUrl = canvas.toDataURL('image/png')
-  const provider = await SingleTileImageryProvider.fromUrl(imageUrl, {
-    rectangle: Rectangle.fromDegrees(west, south, east, north)
-  })
-  viewer.imageryLayers.addImageryProvider(provider)
-  viewer.camera.flyTo({ destination: Rectangle.fromDegrees(west, south, east, north), duration: 1.5 })
-  onStatus(`Orthomosaic loaded · ${width.toLocaleString()} × ${height.toLocaleString()} pixels · preview resampled to ${canvas.width} × ${canvas.height}.`)
-}
+type Props = { files: File[]; onStatus: (message: string) => void }
+type ModelItem = { id: string; name: string; entity: Entity; visible: boolean; heading: number; scale: number; url: string }
+type Mode = 'move' | 'rotate' | 'scale'
 
 export default function CesiumViewer({ files, onStatus }: Props) {
   const hostRef = useRef<HTMLDivElement>(null)
   const viewerRef = useRef<Viewer | null>(null)
-  const objectUrlsRef = useRef<string[]>([])
+  const modelsRef = useRef<ModelItem[]>([])
+  const urlsRef = useRef<string[]>([])
+  const [models, setModels] = useState<ModelItem[]>([])
+  const [selected, setSelected] = useState('')
+  const [mode, setMode] = useState<Mode>('move')
+  const [dragging, setDragging] = useState(false)
+  const selectedRef = useRef('')
+  const modeRef = useRef<Mode>('move')
+  const dragRef = useRef<{x:number;y:number;lon:number;lat:number;heading:number;scale:number}|null>(null)
+  const sync = () => setModels([...modelsRef.current])
 
   useEffect(() => {
     if (!hostRef.current) return
-    const viewer = new Viewer(hostRef.current, {
-      animation: false,
-      timeline: false,
-      geocoder: false,
-      homeButton: true,
-      sceneModePicker: true,
-      navigationHelpButton: true,
-      baseLayerPicker: false,
-      fullscreenButton: true,
-      infoBox: true,
-      selectionIndicator: true,
-    })
-    viewer.imageryLayers.addImageryProvider(new UrlTemplateImageryProvider({
-      url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-      subdomains: ['a', 'b', 'c'],
-      credit: '© OpenStreetMap contributors',
-      maximumLevel: 19
-    }))
-    viewer.scene.globe.depthTestAgainstTerrain = false
-    viewer.camera.setView({
-      destination: Cartesian3.fromDegrees(101.9758, 4.2105, 900000)
-    })
+    const viewer = new Viewer(hostRef.current, { animation:false, timeline:false, geocoder:false, homeButton:true, sceneModePicker:true, navigationHelpButton:true, baseLayerPicker:false, fullscreenButton:true, infoBox:false, selectionIndicator:false })
+    viewer.imageryLayers.addImageryProvider(new UrlTemplateImageryProvider({ url:'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', subdomains:['a','b','c'], credit:'© OpenStreetMap contributors', maximumLevel:19 }))
+    viewer.camera.setView({ destination:Cartesian3.fromDegrees(101.9758,4.2105,900000) })
     viewerRef.current = viewer
-    onStatus('3D globe ready · OpenStreetMap imagery')
-    return () => {
-      viewer.destroy()
-      viewerRef.current = null
-      objectUrlsRef.current.forEach((url) => URL.revokeObjectURL(url))
-      objectUrlsRef.current = []
-    }
+    const handler = new ScreenSpaceEventHandler(viewer.scene.canvas)
+    handler.setInputAction((event:any) => {
+      const picked = viewer.scene.pick(event.position)
+      const id = picked?.id?.id || picked?.id
+      const found = modelsRef.current.find(m => m.id === id)
+      if (found) { selectedRef.current = found.id; setSelected(found.id); onStatus(`Selected ${found.name} · ${modeRef.current.toUpperCase()} mode`) }
+    }, ScreenSpaceEventType.LEFT_CLICK)
+    handler.setInputAction((event:any) => {
+      const item = modelsRef.current.find(m=>m.id===selectedRef.current)
+      if (!item) return
+      const carto = viewer.camera.pickEllipsoid(event.position, viewer.scene.globe.ellipsoid)
+      if (!carto) return
+      const ll = Cartographic.fromCartesian(carto)
+      dragRef.current = { x:event.position.x, y:event.position.y, lon:CesiumMath.toDegrees(ll.longitude), lat:CesiumMath.toDegrees(ll.latitude), heading:item.heading, scale:item.scale }
+      setDragging(true)
+    }, ScreenSpaceEventType.LEFT_DOWN)
+    handler.setInputAction((event:any) => {
+      const item = modelsRef.current.find(m=>m.id===selectedRef.current)
+      const start = dragRef.current
+      if (!item || !start) return
+      if (modeRef.current === 'move') {
+        const cart = viewer.camera.pickEllipsoid(event.endPosition, viewer.scene.globe.ellipsoid)
+        if (cart) {
+          const p = Cartographic.fromCartesian(cart)
+          item.entity.position = Cartesian3.fromRadians(p.longitude,p.latitude,0)
+        }
+      } else if (modeRef.current === 'rotate') {
+        item.heading = start.heading + (event.endPosition.x-start.x)*0.01
+        const pos = item.entity.position?.getValue(viewer.clock.currentTime)
+        if (pos) item.entity.orientation = Transforms.headingPitchRollQuaternion(pos,new HeadingPitchRoll(item.heading,0,0))
+      } else {
+        item.scale = Math.max(0.01,Math.min(100,start.scale + (event.endPosition.y-start.y)*-0.01))
+        if (item.entity.model) item.entity.model.scale = item.scale
+      }
+      sync()
+    }, ScreenSpaceEventType.MOUSE_MOVE)
+    const end = () => { dragRef.current=null; setDragging(false) }
+    handler.setInputAction(end,ScreenSpaceEventType.LEFT_UP)
+    return () => { handler.destroy(); viewer.destroy(); viewerRef.current=null; urlsRef.current.forEach(URL.revokeObjectURL); urlsRef.current=[] }
   }, [onStatus])
 
+  useEffect(()=>{ modeRef.current=mode },[mode])
+  useEffect(()=>{ selectedRef.current=selected },[selected])
+
   useEffect(() => {
-    const viewer = viewerRef.current
-    if (!viewer || files.length === 0) return
-    const file = files.find((item) => item.name.toLowerCase().endsWith('.obj')) || files[0]
-    let cancelled = false
-    const run = async () => {
-      try {
-        onStatus(`Loading ${file.name}…`)
-        const name = file.name.toLowerCase()
-        if (name.endsWith('.tif') || name.endsWith('.tiff')) {
-          // A multiband GeoTIFF is treated as an orthomosaic preview; single-band as elevation.
-          const tiff = await fromArrayBuffer(await file.arrayBuffer())
-          const image = await tiff.getImage()
-          const samples = image.getSamplesPerPixel()
-          if (cancelled) return
-          if (samples >= 3) await addOrthomosaic(viewer, file, onStatus)
-          else await addElevationGeoTiff(viewer, file, onStatus)
-        } else if (name.endsWith('.glb') || name.endsWith('.gltf')) {
-          const url = URL.createObjectURL(file)
-          objectUrlsRef.current.push(url)
-          if (cancelled) return
-          viewer.entities.add({
-            name: file.name,
-            position: Cartesian3.fromDegrees(101.9758, 4.2105, 0),
-            model: { uri: url, scale: 1 }
-          })
-          viewer.camera.flyTo({ destination: Cartesian3.fromDegrees(101.9758, 4.2105, 1500), duration: 1.5 })
-          onStatus(`3D model loaded: ${file.name}. For GLTF with external texture files, upload as GLB instead.`)
-        } else if (name.endsWith('.json') && file.size < 5_000_000) {
-          const text = await file.text()
-          const parsed = JSON.parse(text)
-          if (parsed.asset && parsed.root) {
-            throw new Error('3D Tileset JSON perlu dihoskan bersama folder assets dan dimuatkan melalui URL. Upload fail JSON sahaja tidak mencukupi.')
-          }
-          throw new Error('Untuk model 3D gunakan .glb atau .gltf. Untuk 3D Tiles, gunakan URL tileset yang dihoskan.')
-        } else if (name.endsWith('.obj')) {
-          onStatus(`Converting ${file.name} to GLB…`)
-          const object = new OBJLoader().parse(await file.text())
-          const exporter = new GLTFExporter()
-          const glb = await exporter.parseAsync(object, { binary: true, onlyVisible: true }) as ArrayBuffer
-          const convertedBlob = new Blob([glb], { type: 'model/gltf-binary' })
-          const convertedUrl = URL.createObjectURL(convertedBlob)
-          objectUrlsRef.current.push(convertedUrl)
-          if (cancelled) return
-          viewer.entities.add({
-            name: `${file.name.replace(/\.obj$/i, '')} (converted GLB)`,
-            position: Cartesian3.fromDegrees(101.9758, 4.2105, 0),
-            model: { uri: convertedUrl, scale: 1 }
-          })
-          viewer.camera.flyTo({ destination: Cartesian3.fromDegrees(101.9758, 4.2105, 1500), duration: 1.5 })
-          onStatus(`OBJ converted to GLB and loaded: ${file.name}. Geometry is converted in-browser; external MTL materials/textures are not currently applied.`)
-        } else {
-          throw new Error('Format 3D belum disokong. Gunakan .tif/.tiff atau .glb/.gltf. UTM EPSG:326xx/327xx, EPSG:3857 dan EPSG:4326 disokong untuk raster.')
-        }
-      } catch (error) {
-        if (!cancelled) onStatus(error instanceof Error ? error.message : 'Failed to load 3D asset.')
+    const viewer=viewerRef.current
+    if (!viewer || !files.length) return
+    let cancelled=false
+    const load=async()=>{
+      for (const file of files) {
+        const ext=file.name.toLowerCase().split('.').pop()
+        if (!['glb','gltf','obj'].includes(ext||'')) continue
+        if (modelsRef.current.some(m=>m.name===file.name)) continue
+        try {
+          let url=''
+          if (ext==='obj') {
+            const objText=await file.text()
+            const base=file.name.replace(/\.obj$/i,'').toLowerCase()
+            const mtlFile=files.find(f=>f.name.toLowerCase()===`${base}.mtl`)
+            const manager=new LoadingManager()
+            const textureFiles=files.filter(f=>/\.(jpg|jpeg|png|webp)$/i.test(f.name))
+            const textureUrls=new Map<string,string>()
+            textureFiles.forEach(texture=>{const textureUrl=URL.createObjectURL(texture);urlsRef.current.push(textureUrl);textureUrls.set(texture.name.toLowerCase(),textureUrl)})
+            manager.setURLModifier((requested)=>{const key=requested.split(/[\\/]/).pop()?.toLowerCase()||'';return textureUrls.get(key)||requested})
+            let loader=new OBJLoader(manager)
+            if (mtlFile) {
+              const materials=new MTLLoader(manager).parse(await mtlFile.text(),'')
+              materials.preload()
+              loader.setMaterials(materials)
+            }
+            const object=loader.parse(objText)
+            const exporter=new GLTFExporter()
+            const result=await new Promise<ArrayBuffer>((resolve,reject)=>exporter.parse(object,(gltf:any)=>gltf instanceof ArrayBuffer?resolve(gltf):reject(new Error('OBJ conversion did not produce binary GLB.')),reject,{binary:true,onlyVisible:true}))
+            url=URL.createObjectURL(new Blob([result],{type:'model/gltf-binary'}))
+          } else url=URL.createObjectURL(file)
+          if (cancelled) { URL.revokeObjectURL(url); return }
+          urlsRef.current.push(url)
+          const id=`model-${Date.now()}-${Math.random().toString(36).slice(2,7)}`
+          const entity=viewer.entities.add({ id, name:file.name, position:Cartesian3.fromDegrees(101.9758,4.2105,0), model:{uri:url,scale:1, minimumPixelSize:48, maximumScale:10000} })
+          const item:ModelItem={id,name:file.name,entity,visible:true,heading:0,scale:1,url}
+          modelsRef.current.push(item); sync()
+          viewer.camera.flyTo({destination:Cartesian3.fromDegrees(101.9758,4.2105,1800),duration:1.2})
+          onStatus(`3D model added: ${file.name}. Select it in Map Contents, then drag on the globe to edit.`)
+        } catch(err) { onStatus(err instanceof Error?err.message:`Unable to load ${file.name}`) }
       }
     }
-    void run()
-    return () => { cancelled = true }
-  }, [files, onStatus])
+    void load()
+    return ()=>{cancelled=true}
+  },[files,onStatus])
 
-  return <div ref={hostRef} className="h-full w-full" />
+  const update=()=>sync()
+  const toggle=(id:string)=>{ const m=modelsRef.current.find(x=>x.id===id); if(m){m.visible=!m.visible;m.entity.show=m.visible;update()} }
+  const remove=(id:string)=>{const i=modelsRef.current.findIndex(x=>x.id===id);if(i>=0){const m=modelsRef.current[i];viewerRef.current?.entities.remove(m.entity);URL.revokeObjectURL(m.url);urlsRef.current=urlsRef.current.filter(u=>u!==m.url);modelsRef.current.splice(i,1);if(selectedRef.current===id){selectedRef.current='';setSelected('')}update();onStatus(`Removed ${m.name}`)}}
+  const rename=(id:string)=>{const m=modelsRef.current.find(x=>x.id===id);if(!m)return;const name=window.prompt('New model name',m.name);if(name?.trim()){m.name=name.trim();m.entity.name=m.name;update()}}
+  const focus=(m:ModelItem)=>{const p=m.entity.position?.getValue(viewerRef.current!.clock.currentTime);if(p){const destination=Cartesian3.add(p,new Cartesian3(1200,1200,1200),new Cartesian3());viewerRef.current?.camera.flyTo({destination,duration:0.8})}}
+
+  return <div className="relative h-full w-full">
+    <div ref={hostRef} className="absolute inset-0" />
+    <div className="absolute top-3 left-3 z-[600] w-[270px] max-h-[55%] overflow-auto rounded-xl border border-slate-600 bg-slate-950/90 p-3 text-white shadow-xl backdrop-blur">
+      <div className="mb-3 flex items-center justify-between"><div><div className="text-xs font-bold tracking-wide">3D MODEL CONTENTS</div><div className="text-[10px] text-slate-400">{models.length} model(s)</div></div><span className="rounded bg-sky-500/20 px-2 py-1 text-[9px] text-sky-200">EDITOR</span></div>
+      {models.length===0?<div className="rounded-lg border border-dashed border-slate-600 p-4 text-center text-[11px] text-slate-400">Upload GLB / GLTF / OBJ to add a 3D model.</div>:models.map(m=><div key={m.id} className={`mb-2 rounded-lg border p-2 ${selected===m.id?'border-sky-400 bg-sky-900/40':'border-slate-700 bg-slate-900/60'}`}><div className="flex items-center gap-2"><button onClick={()=>toggle(m.id)} className="text-slate-300">{m.visible?'◉':'○'}</button><button onClick={()=>{setSelected(m.id);selectedRef.current=m.id;focus(m)}} className="min-w-0 flex-1 truncate text-left text-[11px] font-semibold">{m.name}</button><button title="Rename" onClick={()=>rename(m.id)} className="text-slate-400">✎</button><button title="Delete" onClick={()=>remove(m.id)} className="text-rose-300">×</button></div><div className="mt-1 pl-6 text-[9px] text-slate-500">{selected===m.id?'Selected':'Click name to select'}</div></div>)}
+      <div className="mt-3 border-t border-slate-700 pt-3"><div className="mb-2 text-[10px] font-semibold text-slate-300">TRANSFORM TOOL</div><div className="grid grid-cols-3 gap-1">{(['move','rotate','scale'] as Mode[]).map(v=><button key={v} onClick={()=>setMode(v)} className={`rounded-md px-2 py-2 text-[10px] font-semibold capitalize ${mode===v?'bg-sky-600 text-white':'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}>{v}</button>)}</div><div className="mt-2 text-[9px] leading-relaxed text-slate-400">{mode==='move'?'Drag on the globe to reposition selected model.':mode==='rotate'?'Drag horizontally to rotate selected model.':'Drag vertically to change model scale.'}</div><button onClick={()=>{const m=modelsRef.current.find(x=>x.id===selected);if(!m)return; m.heading=0;m.scale=1;m.entity.position=Cartesian3.fromDegrees(101.9758,4.2105,0);m.entity.orientation=Transforms.headingPitchRollQuaternion(Cartesian3.fromDegrees(101.9758,4.2105,0),new HeadingPitchRoll(0,0,0));if(m.entity.model)m.entity.model.scale=1;sync()}} disabled={!selected} className="mt-2 w-full rounded-md border border-slate-600 px-2 py-2 text-[10px] text-slate-300 disabled:opacity-40">Reset transform</button></div>
+    </div>
+    <div className="absolute bottom-3 right-3 z-[600] rounded-lg bg-slate-950/85 px-3 py-2 text-[10px] text-white shadow">{dragging?'Editing model…':selected?'Model selected · drag to edit':'Select a model to start editing'}</div>
+  </div>
 }
