@@ -65,9 +65,7 @@ export default function MapCanvas({
     const map = L.map(containerRef.current, {
       center: [3.138, 101.505],
       zoom: 15,
-      preferCanvas: true,
-      updateWhenZooming: performanceMode !== 'performance',
-      updateWhenIdle: performanceMode === 'performance'
+      preferCanvas: true
     })
 
     const dataGroup = L.layerGroup().addTo(map)

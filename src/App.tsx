@@ -166,9 +166,8 @@ export default function App() {
   const assetInputRef = useRef<HTMLInputElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const workerRef = useRef<Worker | null>(null)
-  const pendingWorkerRef = useRef(
-    new Map<string, { resolve: (v: WorkerResponse) => void; reject: (e: Error) => void }>()
-  )
+  type WorkerPendingEntry = { resolve: (v: WorkerResponse) => void; reject: (e: Error) => void }
+  const pendingWorkerRef = useRef(new globalThis.Map<string, WorkerPendingEntry>())
 
   useEffect(() => {
     try {
@@ -197,7 +196,7 @@ export default function App() {
     }
   }, [])
 
-  const runWorker = useCallback(<T extends WorkerResponse>(payload: Omit<any, 'id'>): Promise<T> => {
+  const runWorker = useCallback(<T extends WorkerResponse>(payload: Record<string, unknown>): Promise<T> => {
     const worker = workerRef.current
     if (!worker) {
       return Promise.reject(new Error('Worker unavailable'))
@@ -205,7 +204,7 @@ export default function App() {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     return new Promise<T>((resolve, reject) => {
       pendingWorkerRef.current.set(id, {
-        resolve: v => resolve(v as T),
+        resolve: (v: WorkerResponse) => resolve(v as T),
         reject
       })
       worker.postMessage({ ...payload, id })
