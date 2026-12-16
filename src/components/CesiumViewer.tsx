@@ -94,6 +94,29 @@ function parseObjGeometry(objText: string, mtlText?: string): ParsedObjMesh {
   const matColors = parseMtlColors(mtlText)
   let activeColor: [number, number, number] = [0.65, 0.74, 0.85]
 
+  let minX = Infinity, minY = Infinity, minZ = Infinity
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity
+
+  for (const rawLine of objText.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('#')) continue
+    const parts = line.split(/\s+/)
+    if (parts[0] === 'v' && parts.length >= 4) {
+      const x = Number(parts[1])
+      const y = Number(parts[2])
+      const z = Number(parts[3])
+      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+        if (x < minX) minX = x; if (x > maxX) maxX = x
+        if (y < minY) minY = y; if (y > maxY) maxY = y
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+      }
+    }
+  }
+
+  const centerX = Number.isFinite(minX) && Number.isFinite(maxX) ? (minX + maxX) * 0.5 : 0
+  const centerY = Number.isFinite(minY) && Number.isFinite(maxY) ? minY : 0
+  const centerZ = Number.isFinite(minZ) && Number.isFinite(maxZ) ? (minZ + maxZ) * 0.5 : 0
+
   const positions: number[] = []
   const normals: number[] = []
   const colors: number[] = []
@@ -107,12 +130,11 @@ function parseObjGeometry(objText: string, mtlText?: string): ParsedObjMesh {
     if (existing !== undefined) return existing
 
     const v = rawVerts[vIdx] || [0, 0, 0]
-    const vx = v[0]
-    const vy = v[1]
-    const vz = v[2]
+    const vx = v[0] - centerX
+    const vy = v[1] - centerY
+    const vz = v[2] - centerZ
 
-    // Map OBJ coordinates (x, y, z) into local ENU meters (East, North, Up)
-    // Standard OBJ often uses Y-up; if z looks like elevation, keep consistent right-handed frame
+    // Local ENU (East, North, Up) anchored at mesh footprint center and lowest elevation
     const east = vx
     const north = -vz
     const up = vy
@@ -578,7 +600,11 @@ export default function CesiumViewer({
           },
           indices: idxArr,
           primitiveType: Cesium.PrimitiveType.TRIANGLES,
-          boundingSphere: Cesium.BoundingSphere.fromVertices(Array.from(posArr) as number[])
+          boundingSphere: Cesium.BoundingSphere.fromVertices(
+            Array.from(posArr) as number[],
+            new Cesium.Cartesian3(0, 0, 0),
+            3
+          )
         })
 
         const isSel = selectedModelId === model.id
@@ -682,8 +708,15 @@ export default function CesiumViewer({
           meshIndices: parsed.indices
         }
         onAdd3DModelRef.current(model)
+        onSelectModelRef.current(model.id)
+        if (viewerRef.current && !viewerRef.current.scene.isDestroyed()) {
+          viewerRef.current.camera.flyTo({
+            destination: Cesium.Cartesian3.fromDegrees(model.lon, model.lat, Math.max(120, model.height + 160)),
+            duration: 0.9
+          })
+        }
         onStatusRef.current(
-          `Loaded ${objFile.name} (${parsed.vertexCount.toLocaleString()} XYZ vertices, ${imageFiles.length} textures)`
+          `Loaded ${objFile.name} at (${model.lat.toFixed(5)}, ${model.lon.toFixed(5)}, ${model.height}m) · ${parsed.vertexCount.toLocaleString()} XYZ vertices`
         )
       }
 
