@@ -92,7 +92,7 @@ function parseObjGeometry(objText: string, mtlText?: string): ParsedObjMesh {
   const rawVerts: Array<[number, number, number, [number, number, number]?]> = []
   const rawNormals: Array<[number, number, number]> = []
   const matColors = parseMtlColors(mtlText)
-  let activeColor: [number, number, number] = [0.65, 0.74, 0.85]
+  let activeColor: [number, number, number] = [0.72, 0.78, 0.86]
 
   let minX = Infinity, minY = Infinity, minZ = Infinity
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity
@@ -109,6 +109,28 @@ function parseObjGeometry(objText: string, mtlText?: string): ParsedObjMesh {
         if (x < minX) minX = x; if (x > maxX) maxX = x
         if (y < minY) minY = y; if (y > maxY) maxY = y
         if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+        let rgb: [number, number, number] | undefined
+        if (parts.length >= 7) {
+          const rRaw = Number(parts[4])
+          const gRaw = Number(parts[5])
+          const bRaw = Number(parts[6])
+          if (Number.isFinite(rRaw) && Number.isFinite(gRaw) && Number.isFinite(bRaw)) {
+            const norm = rRaw > 1 || gRaw > 1 || bRaw > 1 ? 255 : 1
+            rgb = [
+              Math.min(1, Math.max(0, rRaw / norm)),
+              Math.min(1, Math.max(0, gRaw / norm)),
+              Math.min(1, Math.max(0, bRaw / norm))
+            ]
+          }
+        }
+        rawVerts.push([x, y, z, rgb])
+      }
+    } else if (parts[0] === 'vn' && parts.length >= 4) {
+      const nx = Number(parts[1])
+      const ny = Number(parts[2])
+      const nz = Number(parts[3])
+      if (Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz)) {
+        rawNormals.push([nx, ny, nz])
       }
     }
   }
@@ -130,20 +152,35 @@ function parseObjGeometry(objText: string, mtlText?: string): ParsedObjMesh {
     if (existing !== undefined) return existing
 
     const v = rawVerts[vIdx] || [0, 0, 0]
-    const vx = v[0] - centerX
-    const vy = v[1] - centerY
-    const vz = v[2] - centerZ
+    // Preserve right-handed orientation in ENU: East = x - cx, North = y - cy (or z), Up = z - cz
+    // Many GIS/drone OBJ exports have X=East, Y=North, Z=Up OR X=East, Y=Up, Z=-North.
+    // Detect if Y span is much larger than Z span while Z is near zero (typical Y-up mesh):
+    const spanX = maxX - minX
+    const spanY = maxY - minY
+    const spanZ = maxZ - minZ
 
-    // Local ENU (East, North, Up) anchored at mesh footprint center and lowest elevation
-    const east = vx
-    const north = -vz
-    const up = vy
+    let east = v[0] - centerX
+    let north = v[1] - centerY
+    let up = v[2] - centerZ
+
+    if (spanY > spanZ * 2 && spanX > 0) {
+      // Y-up 3D mesh -> convert to ENU (East = X, North = -Z, Up = Y - minY)
+      east = v[0] - centerX
+      north = -(v[2] - centerZ)
+      up = v[1] - minY
+    } else if (minZ < Infinity && maxZ > -Infinity) {
+      // Z-up GIS/survey mesh -> East = X - cx, North = Y - cy, Up = Z - minZ
+      const baseZ = Number.isFinite(minZ) ? minZ : 0
+      east = v[0] - centerX
+      north = v[1] - ((minY + maxY) * 0.5)
+      up = v[2] - baseZ
+    }
 
     positions.push(east, north, up)
 
     if (nIdx >= 0 && rawNormals[nIdx]) {
       const n = rawNormals[nIdx]
-      normals.push(n[0], -n[2], n[1])
+      normals.push(n[0], n[1], n[2])
     } else {
       normals.push(0, 0, 1)
     }
@@ -162,36 +199,8 @@ function parseObjGeometry(objText: string, mtlText?: string): ParsedObjMesh {
     const parts = line.split(/\s+/)
     const tag = parts[0]
 
-    if (tag === 'v' && parts.length >= 4) {
-      const x = Number(parts[1])
-      const y = Number(parts[2])
-      const z = Number(parts[3])
-      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
-        let rgb: [number, number, number] | undefined
-        if (parts.length >= 7) {
-          const rRaw = Number(parts[4])
-          const gRaw = Number(parts[5])
-          const bRaw = Number(parts[6])
-          if (Number.isFinite(rRaw) && Number.isFinite(gRaw) && Number.isFinite(bRaw)) {
-            const norm = rRaw > 1 || gRaw > 1 || bRaw > 1 ? 255 : 1
-            rgb = [
-              Math.min(1, Math.max(0, rRaw / norm)),
-              Math.min(1, Math.max(0, gRaw / norm)),
-              Math.min(1, Math.max(0, bRaw / norm))
-            ]
-          }
-        }
-        rawVerts.push([x, y, z, rgb])
-      }
-    } else if (tag === 'vn' && parts.length >= 4) {
-      const nx = Number(parts[1])
-      const ny = Number(parts[2])
-      const nz = Number(parts[3])
-      if (Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz)) {
-        rawNormals.push([nx, ny, nz])
-      }
-    } else if (tag === 'usemtl' && parts[1]) {
-      activeColor = matColors[parts[1]] || [0.68, 0.76, 0.86]
+    if (tag === 'usemtl' && parts[1]) {
+      activeColor = matColors[parts[1]] || [0.72, 0.78, 0.86]
     } else if (tag === 'f' && parts.length >= 4) {
       const faceVerts: number[] = []
       for (let i = 1; i < parts.length; i++) {
@@ -542,26 +551,45 @@ export default function CesiumViewer({
                 3, 0, 4, 3, 4, 7
               ])
 
+        const vertCount = posArr.length / 3
         const normArr =
           model.meshNormals && model.meshNormals.length === posArr.length
             ? new Float32Array(model.meshNormals)
             : new Float32Array(posArr.length)
 
-        const stArr = new Float32Array((posArr.length / 3) * 2)
-
+        const stArr = new Float32Array(vertCount * 2)
         const tangentArr = new Float32Array(posArr.length)
         const bitangentArr = new Float32Array(posArr.length)
 
-        const perVertexColorArr = new Uint8Array((posArr.length / 3) * 4)
-        const rByte = Math.round(Math.min(1, Math.max(0, model.meshColors?.[0] ?? 0.55)) * 255)
-        const gByte = Math.round(Math.min(1, Math.max(0, model.meshColors?.[1] ?? 0.78)) * 255)
-        const bByte = Math.round(Math.min(1, Math.max(0, model.meshColors?.[2] ?? 0.96)) * 255)
-        const aByte = 235
-        for (let i = 0; i < perVertexColorArr.length; i += 4) {
-          perVertexColorArr[i] = rByte
-          perVertexColorArr[i + 1] = gByte
-          perVertexColorArr[i + 2] = bByte
-          perVertexColorArr[i + 3] = aByte
+        // Compute elevation-based + vertex RGB coloring when per-vertex RGB is absent/uniform grey
+        let minUp = Infinity, maxUp = -Infinity
+        for (let v = 0; v < vertCount; v++) {
+          const zVal = posArr[v * 3 + 2]
+          if (zVal < minUp) minUp = zVal
+          if (zVal > maxUp) maxUp = zVal
+        }
+        const spanUp = Math.max(0.001, maxUp - minUp)
+
+        const perVertexColorArr = new Uint8Array(vertCount * 4)
+        const hasVertexColorArray = Boolean(model.meshColors && model.meshColors.length >= vertCount * 4)
+
+        for (let v = 0; v < vertCount; v++) {
+          let r = 0.72, g = 0.78, b = 0.86
+          if (hasVertexColorArray && model.meshColors) {
+            r = model.meshColors[v * 4] ?? r
+            g = model.meshColors[v * 4 + 1] ?? g
+            b = model.meshColors[v * 4 + 2] ?? b
+          } else {
+            // Subtle topographic/height gradient so 3D relief & geometry are clearly readable
+            const t = Math.min(1, Math.max(0, (posArr[v * 3 + 2] - minUp) / spanUp))
+            r = 0.36 + t * 0.44
+            g = 0.56 + t * 0.24
+            b = 0.78 - t * 0.18
+          }
+          perVertexColorArr[v * 4] = Math.round(Math.min(1, Math.max(0, r)) * 255)
+          perVertexColorArr[v * 4 + 1] = Math.round(Math.min(1, Math.max(0, g)) * 255)
+          perVertexColorArr[v * 4 + 2] = Math.round(Math.min(1, Math.max(0, b)) * 255)
+          perVertexColorArr[v * 4 + 3] = 255
         }
 
         const geom = new Cesium.Geometry({
@@ -608,30 +636,23 @@ export default function CesiumViewer({
         })
 
         const isSel = selectedModelId === model.id
-        const baseTint =
-          model.meshColors && model.meshColors.length >= 3
-            ? new Cesium.Color(
-                Math.min(1, model.meshColors[0] * (isSel ? 1.2 : 1)),
-                Math.min(1, model.meshColors[1] * (isSel ? 1.15 : 1)),
-                Math.min(1, model.meshColors[2] * (isSel ? 0.9 : 1)),
-                0.95
-              )
-            : isSel
-              ? Cesium.Color.fromCssColorString('#f59e0b').withAlpha(0.92)
-              : Cesium.Color.fromCssColorString('#38bdf8').withAlpha(0.88)
-
         prim = new Cesium.Primitive({
           geometryInstances: new Cesium.GeometryInstance({
             id: `mesh-model:${model.id}`,
             geometry: geom,
             modelMatrix: buildModelTransformMatrix(model),
             attributes: {
-              color: Cesium.ColorGeometryInstanceAttribute.fromColor(baseTint)
+              color: Cesium.ColorGeometryInstanceAttribute.fromColor(
+                isSel
+                  ? Cesium.Color.fromCssColorString('#f59e0b').withAlpha(0.95)
+                  : Cesium.Color.WHITE
+              )
             }
           }),
           appearance: new Cesium.PerInstanceColorAppearance({
             flat: false,
-            translucent: false
+            translucent: false,
+            closed: false
           }),
           asynchronous: false
         })
