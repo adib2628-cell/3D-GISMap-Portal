@@ -385,7 +385,16 @@ export default function CesiumViewer({
     viewerRef.current = viewer
     vectorCollectionRef.current = vectorDs
 
+    const resizeObserver = new ResizeObserver(() => {
+      if (!viewer.isDestroyed() && !viewer.scene.isDestroyed()) {
+        viewer.resize()
+        viewer.scene.requestRender()
+      }
+    })
+    resizeObserver.observe(el)
+
     return () => {
+      resizeObserver.disconnect()
       handler.destroy()
       meshPrimitivesMapRef.current.forEach(prim => {
         if (!viewer.scene.isDestroyed()) {
@@ -530,38 +539,49 @@ export default function CesiumViewer({
         return
       }
 
+      const posArr =
+        model.meshPositions && model.meshPositions.length >= 9
+          ? new Float64Array(model.meshPositions)
+          : new Float64Array([
+              -15, -15, 0, 15, -15, 0, 15, 15, 0, -15, 15, 0,
+              -15, -15, 25, 15, -15, 25, 15, 15, 25, -15, 15, 25
+            ])
+
+      const idxArr =
+        model.meshIndices && model.meshIndices.length >= 3
+          ? new Uint32Array(model.meshIndices)
+          : new Uint32Array([
+              0, 1, 2, 0, 2, 3,
+              4, 5, 6, 4, 6, 7,
+              0, 1, 5, 0, 5, 4,
+              1, 2, 6, 1, 6, 5,
+              2, 3, 7, 2, 7, 6,
+              3, 0, 4, 3, 4, 7
+            ])
+
       if (!prim) {
-        const posArr =
-          model.meshPositions && model.meshPositions.length >= 9
-            ? new Float64Array(model.meshPositions)
-            : new Float64Array([
-                -5, -5, 0, 5, -5, 0, 5, 5, 0, -5, 5, 0,
-                -5, -5, 10, 5, -5, 10, 5, 5, 10, -5, 5, 10
-              ])
-
-        const idxArr =
-          model.meshIndices && model.meshIndices.length >= 3
-            ? new Uint32Array(model.meshIndices)
-            : new Uint32Array([
-                0, 1, 2, 0, 2, 3,
-                4, 5, 6, 4, 6, 7,
-                0, 1, 5, 0, 5, 4,
-                1, 2, 6, 1, 6, 5,
-                2, 3, 7, 2, 7, 6,
-                3, 0, 4, 3, 4, 7
-              ])
-
-        const vertCount = posArr.length / 3
+        const vertCount = Math.floor(posArr.length / 3)
         const normArr =
           model.meshNormals && model.meshNormals.length === posArr.length
             ? new Float32Array(model.meshNormals)
             : new Float32Array(posArr.length)
 
+        let normMagSum = 0
+        for (let i = 0; i < normArr.length; i += 3) {
+          normMagSum += Math.abs(normArr[i]) + Math.abs(normArr[i + 1]) + Math.abs(normArr[i + 2])
+        }
+        if (normMagSum < 0.001) {
+          for (let i = 0; i < normArr.length; i += 3) {
+            normArr[i] = 0
+            normArr[i + 1] = 0
+            normArr[i + 2] = 1
+          }
+        }
+
         const stArr = new Float32Array(vertCount * 2)
         const tangentArr = new Float32Array(posArr.length)
         const bitangentArr = new Float32Array(posArr.length)
 
-        // Compute elevation-based + vertex RGB coloring when per-vertex RGB is absent/uniform grey
         let minUp = Infinity, maxUp = -Infinity
         for (let v = 0; v < vertCount; v++) {
           const zVal = posArr[v * 3 + 2]
@@ -574,22 +594,21 @@ export default function CesiumViewer({
         const hasVertexColorArray = Boolean(model.meshColors && model.meshColors.length >= vertCount * 4)
 
         for (let v = 0; v < vertCount; v++) {
-          let r = 0.72, g = 0.78, b = 0.86
+          let r = 0.28, g = 0.68, b = 0.94
           if (hasVertexColorArray && model.meshColors) {
             r = model.meshColors[v * 4] ?? r
             g = model.meshColors[v * 4 + 1] ?? g
             b = model.meshColors[v * 4 + 2] ?? b
           } else {
-            // Subtle topographic/height gradient so 3D relief & geometry are clearly readable
             const t = Math.min(1, Math.max(0, (posArr[v * 3 + 2] - minUp) / spanUp))
-            r = 0.36 + t * 0.44
-            g = 0.56 + t * 0.24
-            b = 0.78 - t * 0.18
+            r = 0.22 + t * 0.45
+            g = 0.58 + t * 0.28
+            b = 0.88 - t * 0.15
           }
           perVertexColorArr[v * 4] = Math.round(Math.min(1, Math.max(0, r)) * 255)
           perVertexColorArr[v * 4 + 1] = Math.round(Math.min(1, Math.max(0, g)) * 255)
           perVertexColorArr[v * 4 + 2] = Math.round(Math.min(1, Math.max(0, b)) * 255)
-          perVertexColorArr[v * 4 + 3] = 255
+          perVertexColorArr[v * 4 + 3] = 240
         }
 
         const geom = new Cesium.Geometry({
@@ -644,18 +663,20 @@ export default function CesiumViewer({
             attributes: {
               color: Cesium.ColorGeometryInstanceAttribute.fromColor(
                 isSel
-                  ? Cesium.Color.fromCssColorString('#f59e0b').withAlpha(0.95)
+                  ? Cesium.Color.fromCssColorString('#f59e0b').withAlpha(0.96)
                   : Cesium.Color.WHITE
               )
             }
           }),
           appearance: new Cesium.PerInstanceColorAppearance({
-            flat: false,
+            flat: true,
             translucent: false,
-            closed: false
+            closed: false,
+            faceForward: true
           }),
           asynchronous: false
         })
+
         viewer.scene.primitives.add(prim)
         meshPrimitivesMapRef.current.set(model.id, prim)
       } else {
@@ -663,6 +684,8 @@ export default function CesiumViewer({
         prim.modelMatrix = buildModelTransformMatrix(model)
       }
     })
+
+    viewer.scene.requestRender()
   }, [models3D, selectedModelId])
 
   // Process uploaded files once per batch signature without duplicating OBJ entries

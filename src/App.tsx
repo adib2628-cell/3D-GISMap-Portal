@@ -509,6 +509,7 @@ export default function App() {
       setModels3D(prev => [...prev, placed])
       setSelectedModelId(modelId)
       setSelectedFeature(null)
+      setViewMode(prev => (prev === '2d' ? '3d' : prev))
       setTarget([slpk.centerLat, slpk.centerLon])
       setFocusTarget({
         lon: slpk.centerLon,
