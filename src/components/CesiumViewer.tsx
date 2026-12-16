@@ -520,17 +520,65 @@ export default function CesiumViewer({
                 3, 0, 4, 3, 4, 7
               ])
 
+        const normArr =
+          model.meshNormals && model.meshNormals.length === posArr.length
+            ? new Float32Array(model.meshNormals)
+            : new Float32Array(posArr.length)
+
+        const stArr = new Float32Array((posArr.length / 3) * 2)
+
+        const tangentArr = new Float32Array(posArr.length)
+        const bitangentArr = new Float32Array(posArr.length)
+
+        const perVertexColorArr = new Uint8Array((posArr.length / 3) * 4)
+        const rByte = Math.round(Math.min(1, Math.max(0, model.meshColors?.[0] ?? 0.55)) * 255)
+        const gByte = Math.round(Math.min(1, Math.max(0, model.meshColors?.[1] ?? 0.78)) * 255)
+        const bByte = Math.round(Math.min(1, Math.max(0, model.meshColors?.[2] ?? 0.96)) * 255)
+        const aByte = 235
+        for (let i = 0; i < perVertexColorArr.length; i += 4) {
+          perVertexColorArr[i] = rByte
+          perVertexColorArr[i + 1] = gByte
+          perVertexColorArr[i + 2] = bByte
+          perVertexColorArr[i + 3] = aByte
+        }
+
         const geom = new Cesium.Geometry({
           attributes: {
             position: new Cesium.GeometryAttribute({
               componentDatatype: Cesium.ComponentDatatype.DOUBLE,
               componentsPerAttribute: 3,
               values: posArr
+            }),
+            normal: new Cesium.GeometryAttribute({
+              componentDatatype: Cesium.ComponentDatatype.FLOAT,
+              componentsPerAttribute: 3,
+              values: normArr
+            }),
+            st: new Cesium.GeometryAttribute({
+              componentDatatype: Cesium.ComponentDatatype.FLOAT,
+              componentsPerAttribute: 2,
+              values: stArr
+            }),
+            tangent: new Cesium.GeometryAttribute({
+              componentDatatype: Cesium.ComponentDatatype.FLOAT,
+              componentsPerAttribute: 3,
+              values: tangentArr
+            }),
+            bitangent: new Cesium.GeometryAttribute({
+              componentDatatype: Cesium.ComponentDatatype.FLOAT,
+              componentsPerAttribute: 3,
+              values: bitangentArr
+            }),
+            color: new Cesium.GeometryAttribute({
+              componentDatatype: Cesium.ComponentDatatype.UNSIGNED_BYTE,
+              componentsPerAttribute: 4,
+              normalize: true,
+              values: perVertexColorArr
             })
           },
           indices: idxArr,
           primitiveType: Cesium.PrimitiveType.TRIANGLES,
-          boundingSphere: Cesium.BoundingSphere.fromVertices(Array.from(posArr))
+          boundingSphere: Cesium.BoundingSphere.fromVertices(Array.from(posArr) as number[])
         })
 
         const isSel = selectedModelId === model.id
