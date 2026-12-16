@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Map, Layers3, Table2, BarChart3, Upload, Search, Ruler, Eye, EyeOff,
   Trash2, MapPin, ChevronDown, Menu, Plane, FileUp, Globe2, Box,
@@ -12,155 +12,10 @@ import type {
   BasemapStyle, EditorTool, FeatureSelection, GISLayer, OrthoOverlay, PerformanceMode, Placed3DModel, ScenePreset, StreetViewState, ViewLayoutMode
 } from './types'
 import type { FeatureCollection } from 'geojson'
-import shp from 'shpjs'
+import { useSpatialHistory } from './useSpatialHistory'
+import { parseSpatialBuffer, transformGeometrySync, type WorkerResponse } from './spatialWorker'
 
 const palette = ['#e07b39', '#0079c1', '#10b981', '#8b5cf6', '#eab308', '#ec4899']
-
-type JsonFeature = {
-  type: 'Feature'
-  properties: Record<string, unknown>
-  geometry: any
-}
-
-function toWgs84(x: number, y: number, wkid?: number): [number, number] {
-  if (wkid === 3857 || wkid === 102100 || wkid === 102113) {
-    const longitude = (x / 20037508.34) * 180
-    const latitude = ((Math.atan(Math.exp((y / 20037508.34) * Math.PI)) * 360) / Math.PI) - 90
-    return [longitude, latitude]
-  }
-  return [x, y]
-}
-
-function arcGisGeometryToGeoJson(geometry: any, wkid?: number): any {
-  if (!geometry || typeof geometry !== 'object') return null
-  if (typeof geometry.x === 'number' && typeof geometry.y === 'number') {
-    return { type: 'Point', coordinates: toWgs84(geometry.x, geometry.y, wkid) }
-  }
-  if (Array.isArray(geometry.points)) {
-    return { type: 'MultiPoint', coordinates: geometry.points.map((p: number[]) => toWgs84(p[0], p[1], wkid)) }
-  }
-  if (Array.isArray(geometry.paths)) {
-    const paths = geometry.paths.map((path: number[][]) => path.map(p => toWgs84(p[0], p[1], wkid)))
-    return paths.length === 1
-      ? { type: 'LineString', coordinates: paths[0] }
-      : { type: 'MultiLineString', coordinates: paths }
-  }
-  if (Array.isArray(geometry.rings)) {
-    return {
-      type: 'Polygon',
-      coordinates: geometry.rings.map((ring: number[][]) => ring.map(p => toWgs84(p[0], p[1], wkid)))
-    }
-  }
-  return null
-}
-
-function normalizeJsonToFeatureCollection(input: any): FeatureCollection {
-  if (!input || typeof input !== 'object') {
-    throw new Error('JSON mesti mengandungi objek spatial. Fail ini bukan GeoJSON atau ArcGIS FeatureSet.')
-  }
-
-  if (input.type === 'FeatureCollection' && Array.isArray(input.features)) {
-    return input as FeatureCollection
-  }
-
-  if (input.type === 'Feature' && input.geometry) {
-    return { type: 'FeatureCollection', features: [input] } as FeatureCollection
-  }
-
-  const geoJsonGeometryTypes = [
-    'Point', 'MultiPoint', 'LineString', 'MultiLineString',
-    'Polygon', 'MultiPolygon', 'GeometryCollection'
-  ]
-  if (geoJsonGeometryTypes.includes(input.type)) {
-    return {
-      type: 'FeatureCollection',
-      features: [{ type: 'Feature', properties: {}, geometry: input }]
-    } as FeatureCollection
-  }
-
-  if (Array.isArray(input.features)) {
-    const wkid = input.spatialReference?.latestWkid ?? input.spatialReference?.wkid
-    const features: JsonFeature[] = input.features
-      .map((item: any) => {
-        if (item?.type === 'Feature') return item as JsonFeature
-        const geometry = arcGisGeometryToGeoJson(item?.geometry, wkid)
-        if (!geometry) return null
-        return {
-          type: 'Feature',
-          properties:
-            item.attributes && typeof item.attributes === 'object'
-              ? item.attributes
-              : item.properties || {},
-          geometry
-        }
-      })
-      .filter(Boolean) as JsonFeature[]
-
-    if (features.length === 0) {
-      throw new Error(
-        'JSON mempunyai medan "features", tetapi tiada geometri yang boleh dipaparkan. Semak geometry, x/y, paths atau rings.'
-      )
-    }
-    return { type: 'FeatureCollection', features } as FeatureCollection
-  }
-
-  if (Array.isArray(input)) {
-    return normalizeJsonToFeatureCollection({ features: input })
-  }
-
-  for (const key of ['featureCollection', 'FeatureCollection', 'geojson', 'data']) {
-    if (input[key] && typeof input[key] === 'object') {
-      try {
-        return normalizeJsonToFeatureCollection(input[key])
-      } catch {
-        /* try next wrapper */
-      }
-    }
-  }
-
-  throw new Error(
-    'Format .json tidak dikenali. Sokongan: GeoJSON FeatureCollection/Feature/Geometry atau ArcGIS FeatureSet.'
-  )
-}
-
-function transformGeometry(geom: any, dLon: number, dLat: number, scaleFactor = 1, rotDeg = 0): any {
-  if (!geom) return geom
-  const rad = (rotDeg * Math.PI) / 180
-  const cos = Math.cos(rad)
-  const sin = Math.sin(rad)
-
-  const mapPt = (pt: number[], center?: [number, number]): number[] => {
-    let x = pt[0]
-    let y = pt[1]
-    if (center && (scaleFactor !== 1 || rotDeg !== 0)) {
-      const dx = (x - center[0]) * scaleFactor
-      const dy = (y - center[1]) * scaleFactor
-      x = center[0] + dx * cos - dy * sin
-      y = center[1] + dx * sin + dy * cos
-    }
-    return [Number((x + dLon).toFixed(7)), Number((y + dLat).toFixed(7)), ...pt.slice(2)]
-  }
-
-  if (geom.type === 'Point') {
-    return { ...geom, coordinates: mapPt(geom.coordinates) }
-  }
-  if (geom.type === 'LineString') {
-    const coords = geom.coordinates || []
-    const cx = coords.reduce((s: number, c: number[]) => s + c[0], 0) / Math.max(1, coords.length)
-    const cy = coords.reduce((s: number, c: number[]) => s + c[1], 0) / Math.max(1, coords.length)
-    return { ...geom, coordinates: coords.map((c: number[]) => mapPt(c, [cx, cy])) }
-  }
-  if (geom.type === 'Polygon') {
-    const ring = (geom.coordinates?.[0] || []) as number[][]
-    const cx = ring.reduce((s, c) => s + c[0], 0) / Math.max(1, ring.length)
-    const cy = ring.reduce((s, c) => s + c[1], 0) / Math.max(1, ring.length)
-    return {
-      ...geom,
-      coordinates: (geom.coordinates || []).map((r: number[][]) => r.map(c => mapPt(c, [cx, cy])))
-    }
-  }
-  return geom
-}
 
 const initialLayers: GISLayer[] = [
   {
@@ -258,9 +113,16 @@ const initialLayers: GISLayer[] = [
 ]
 
 export default function App() {
-  const [layers, setLayers] = useState<GISLayer[]>(initialLayers)
-  const [undoStack, setUndoStack] = useState<GISLayer[][]>([])
-  const [redoStack, setRedoStack] = useState<GISLayer[][]>([])
+  const {
+    layers,
+    commitLayers,
+    previewLayers,
+    finalizePreview,
+    undo,
+    redo,
+    canUndo,
+    canRedo
+  } = useSpatialHistory(initialLayers)
 
   const [models3D, setModels3D] = useState<Placed3DModel[]>([])
   const [orthoOverlays, setOrthoOverlays] = useState<OrthoOverlay[]>([])
@@ -288,7 +150,6 @@ export default function App() {
     featureIndex: 0
   })
 
-  // Draft vertices when creating LineString or Polygon on 3D globe
   const [draftCoords, setDraftCoords] = useState<[number, number][]>([])
   const [newAttrKey, setNewAttrKey] = useState('')
   const [newAttrVal, setNewAttrVal] = useState('')
@@ -300,48 +161,71 @@ export default function App() {
   const [selectedLayer, setSelectedLayer] = useState('survey-blocks-3d')
   const [mobileMenu, setMobileMenu] = useState(false)
   const [assetFiles, setAssetFiles] = useState<File[]>([])
+  const [isBusy, setIsBusy] = useState(false)
 
   const assetInputRef = useRef<HTMLInputElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const workerRef = useRef<Worker | null>(null)
+  const pendingWorkerRef = useRef<
+    Map<string, { resolve: (v: WorkerResponse) => void; reject: (e: Error) => void }>
+  >(new Map())
 
-  const commitLayers = useCallback((updater: (prev: GISLayer[]) => GISLayer[]) => {
-    setLayers(prev => {
-      const next = updater(prev)
-      setUndoStack(u => [...u.slice(-39), prev])
-      setRedoStack([])
-      return next
+  useEffect(() => {
+    try {
+      const worker = new Worker(new URL('./spatialWorker.ts', import.meta.url), { type: 'module' })
+      worker.onmessage = (ev: MessageEvent<WorkerResponse>) => {
+        const res = ev.data
+        const entry = pendingWorkerRef.current.get(res.id)
+        if (!entry) return
+        pendingWorkerRef.current.delete(res.id)
+        if (res.ok) entry.resolve(res)
+        else entry.reject(new Error(res.error))
+      }
+      worker.onerror = () => {
+        pendingWorkerRef.current.forEach(({ reject }) => reject(new Error('Spatial worker error')))
+        pendingWorkerRef.current.clear()
+      }
+      workerRef.current = worker
+    } catch {
+      workerRef.current = null
+    }
+
+    return () => {
+      workerRef.current?.terminate()
+      workerRef.current = null
+      pendingWorkerRef.current.clear()
+    }
+  }, [])
+
+  const runWorker = useCallback(<T extends WorkerResponse>(payload: Omit<any, 'id'>): Promise<T> => {
+    const worker = workerRef.current
+    if (!worker) {
+      return Promise.reject(new Error('Worker unavailable'))
+    }
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    return new Promise<T>((resolve, reject) => {
+      pendingWorkerRef.current.set(id, {
+        resolve: v => resolve(v as T),
+        reject
+      })
+      worker.postMessage({ ...payload, id })
     })
   }, [])
 
   const handleUndo = useCallback(() => {
-    setUndoStack(u => {
-      if (u.length === 0) return u
-      const prevState = u[u.length - 1]
-      setLayers(curr => {
-        setRedoStack(r => [...r, curr])
-        return prevState
-      })
-      setMessage('Undo applied')
-      return u.slice(0, -1)
-    })
-  }, [])
+    undo(() => setMessage('Undo applied'))
+  }, [undo])
 
   const handleRedo = useCallback(() => {
-    setRedoStack(r => {
-      if (r.length === 0) return r
-      const nextState = r[r.length - 1]
-      setLayers(curr => {
-        setUndoStack(u => [...u, curr])
-        return nextState
-      })
-      setMessage('Redo applied')
-      return r.slice(0, -1)
-    })
-  }, [])
+    redo(() => setMessage('Redo applied'))
+  }, [redo])
 
   const active = layers.find(l => l.id === selectedLayer) || layers[0]
   const features = active?.data.features || []
-  const totalFeatures = layers.reduce((n, l) => n + l.data.features.length, 0)
+  const totalFeatures = useMemo(
+    () => layers.reduce((n, l) => n + l.data.features.length, 0),
+    [layers]
+  )
 
   const geometryCounts = useMemo(
     () =>
@@ -369,13 +253,14 @@ export default function App() {
     [models3D, selectedModelId]
   )
 
-  const handleTransformFeature = useCallback(
+  const applyFeatureTransform = useCallback(
     (
       layerId: string,
       featureIndex: number,
-      delta: { dLon?: number; dLat?: number; dExtrude?: number; dScale?: number; dRotate?: number }
+      delta: { dLon?: number; dLat?: number; dExtrude?: number; dScale?: number; dRotate?: number },
+      mode: 'commit' | 'preview' = 'commit'
     ) => {
-      setLayers(prev =>
+      const updater = (prev: GISLayer[]) =>
         prev.map(lyr => {
           if (lyr.id !== layerId || lyr.locked) return lyr
           const nextFeatures = lyr.data.features.map((feat, idx) => {
@@ -391,7 +276,7 @@ export default function App() {
             if (typeof delta.dExtrude === 'number') {
               props.height_m = nextH
             }
-            const nextGeom = transformGeometry(
+            const nextGeom = transformGeometrySync(
               feat.geometry,
               delta.dLon || 0,
               delta.dLat || 0,
@@ -402,9 +287,22 @@ export default function App() {
           })
           return { ...lyr, data: { ...lyr.data, features: nextFeatures } }
         })
-      )
+
+      if (mode === 'preview') previewLayers(updater)
+      else commitLayers(updater)
     },
-    []
+    [commitLayers, previewLayers]
+  )
+
+  const handleTransformFeature = useCallback(
+    (
+      layerId: string,
+      featureIndex: number,
+      delta: { dLon?: number; dLat?: number; dExtrude?: number; dScale?: number; dRotate?: number }
+    ) => {
+      applyFeatureTransform(layerId, featureIndex, delta, 'commit')
+    },
+    [applyFeatureTransform]
   )
 
   const handleCreateFeature = useCallback(
@@ -585,57 +483,61 @@ export default function App() {
 
   async function handleUpload(file?: File) {
     if (!file) return
+    setIsBusy(true)
+    setMessage(`Processing ${file.name}...`)
     try {
-      const lowerName = file.name.toLowerCase()
-
-      if (lowerName.endsWith('.zip')) {
-        const parsed = await shp(await file.arrayBuffer())
-        const collections = Array.isArray(parsed) ? parsed : [parsed]
-        let loaded = 0
-        collections.forEach((fc: any, i: number) => {
-          if (fc?.type === 'FeatureCollection' && Array.isArray(fc.features)) {
-            addData(collections.length > 1 ? `${file.name} · ${i + 1}` : file.name, fc, 'Shapefile ZIP')
-            loaded += fc.features.length
-          }
+      const buffer = await file.arrayBuffer()
+      let items: Array<{ name: string; data: FeatureCollection; sourceFormat: string }>
+      try {
+        const res = await runWorker<Extract<WorkerResponse, { type: 'parse-file'; ok: true }>>({
+          type: 'parse-file',
+          fileName: file.name,
+          buffer
         })
-        if (!loaded) {
-          throw new Error('Shapefile ZIP berjaya dibaca tetapi tiada feature ditemui. Pastikan ZIP mengandungi .shp, .shx dan .dbf.')
-        }
-        return
+        items = res.collections
+      } catch {
+        items = await parseSpatialBuffer(file.name, buffer)
       }
-
-      if (lowerName.endsWith('.geojson') || lowerName.endsWith('.json')) {
-        const text = (await file.text()).replace(/^﻿/, '').trim()
-        if (!text) throw new Error('Fail JSON kosong.')
-        let parsed: any
-        try {
-          parsed = JSON.parse(text)
-        } catch {
-          throw new Error('JSON tidak sah. Semak sintaks fail atau eksport semula sebagai GeoJSON / Esri JSON.')
-        }
-        const collection = normalizeJsonToFeatureCollection(parsed)
-        addData(file.name, collection, 'GeoJSON / JSON')
-        return
-      }
-
-      throw new Error('Format belum disokong. Gunakan Shapefile ZIP (.zip), GeoJSON (.geojson) atau JSON spatial (.json).')
+      items.forEach(item => addData(item.name, item.data, item.sourceFormat))
     } catch (e) {
       setMessage(e instanceof Error ? e.message : 'Tidak dapat membaca fail.')
     } finally {
+      setIsBusy(false)
       if (inputRef.current) inputRef.current.value = ''
     }
   }
 
-  function exportGeoJson() {
+  async function exportGeoJson() {
     if (!active) return
-    const blob = new Blob([JSON.stringify(active.data, null, 2)], { type: 'application/geo+json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `${active.name.replace(/\s+/g, '_')}.geojson`
-    a.click()
-    URL.revokeObjectURL(url)
-    setMessage(`Exported ${active.name} (.geojson)`)
+    const pretty = active.data.features.length <= 2000
+    try {
+      const res = await runWorker<Extract<WorkerResponse, { type: 'export-geojson'; ok: true }>>({
+        type: 'export-geojson',
+        name: active.name,
+        data: active.data,
+        pretty
+      })
+      const blob = new Blob([res.jsonText], { type: 'application/geo+json' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = res.fileName
+      a.click()
+      URL.revokeObjectURL(url)
+      setMessage(`Exported ${res.fileName}`)
+      return
+    } catch {
+      const blob = new Blob([JSON.stringify(active.data, null, pretty ? 2 : 0)], {
+        type: 'application/geo+json'
+      })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${active.name.replace(/\s+/g, '_')}.geojson`
+      a.click()
+      URL.revokeObjectURL(url)
+      setMessage(`Exported ${active.name} (.geojson)`)
+    }
   }
 
   function downloadModelObj(model: Placed3DModel) {
@@ -680,7 +582,6 @@ export default function App() {
 
   return (
     <div className="h-screen min-h-[680px] flex flex-col bg-[#e2e8f0] select-none">
-      {/* Top Bar + ArcGIS Pro 3D Editor Ribbon */}
       <header className="bg-[#161e29] text-white border-b border-slate-700/80 z-[1000]">
         <div className="h-[46px] flex items-center justify-between px-3">
           <div className="flex items-center gap-2.5">
@@ -710,7 +611,7 @@ export default function App() {
           <div className="flex items-center gap-1.5">
             <button
               onClick={handleUndo}
-              disabled={undoStack.length === 0}
+              disabled={!canUndo}
               title="Undo"
               className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
             >
@@ -718,7 +619,7 @@ export default function App() {
             </button>
             <button
               onClick={handleRedo}
-              disabled={redoStack.length === 0}
+              disabled={!canRedo}
               title="Redo"
               className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-slate-200"
             >
@@ -755,8 +656,9 @@ export default function App() {
             </div>
 
             <button
+              disabled={isBusy}
               onClick={() => (viewMode === '2d' ? inputRef.current : assetInputRef.current)?.click()}
-              className="ml-1 flex items-center gap-1.5 bg-[#0079c1] hover:bg-[#00639e] px-2.5 py-1.5 rounded text-[11px] font-semibold"
+              className="ml-1 flex items-center gap-1.5 bg-[#0079c1] hover:bg-[#00639e] disabled:opacity-50 px-2.5 py-1.5 rounded text-[11px] font-semibold"
             >
               <Upload size={13} />
               {viewMode === '2d' ? 'Add Data' : 'Add OBJ / 3D'}
@@ -783,7 +685,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Ribbon Tool Strip */}
         <div className="h-[38px] bg-[#222d3b] border-t border-slate-700/70 px-3 flex items-center justify-between gap-2 overflow-x-auto">
           <div className="flex items-center gap-1">
             <span className="text-[10px] uppercase tracking-wider text-slate-400 mr-1 font-semibold">Edit:</span>
@@ -823,7 +724,7 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-                        <button
+            <button
               type="button"
               onClick={() => {
                 const next: PerformanceMode = performanceMode === 'balanced' ? 'performance' : 'balanced'
@@ -928,9 +829,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Docked Workspace */}
       <div className="flex flex-1 min-h-0 relative">
-        {/* Left Pane: Contents */}
         <aside
           className={`${
             mobileMenu ? 'flex' : 'hidden'
@@ -1059,7 +958,6 @@ export default function App() {
                 )
               })}
 
-              {/* 3D Models (OBJ) Section */}
               {models3D.length > 0 && (
                 <div className="pt-2 border-t border-slate-200 space-y-1.5">
                   <div className="flex items-center justify-between gap-1">
@@ -1080,7 +978,6 @@ export default function App() {
                           )
                         }}
                         className="text-[9px] px-1.5 py-0.5 rounded bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-medium flex items-center gap-0.5"
-                        title="Hide or show all 3D models at once"
                       >
                         {models3D.some(item => item.visible) ? (
                           <>
@@ -1101,7 +998,6 @@ export default function App() {
                           setMessage(`Cleared all ${count} 3D model(s) from scene`)
                         }}
                         className="text-[9px] px-1.5 py-0.5 rounded bg-white hover:bg-red-50 border border-red-200 text-red-600 font-medium flex items-center gap-0.5"
-                        title="Remove all 3D models at once"
                       >
                         <Trash2 size={10} /> Clear All
                       </button>
@@ -1156,7 +1052,6 @@ export default function App() {
                             )
                           }
                           className="p-0.5"
-                          title="Toggle orthomosaic visibility"
                         >
                           {o.visible ? <Eye size={13} className="text-sky-700" /> : <EyeOff size={13} className="text-slate-300" />}
                         </button>
@@ -1164,7 +1059,6 @@ export default function App() {
                           type="button"
                           onClick={() => setOrthoOverlays(prev => prev.filter(item => item.id !== o.id))}
                           className="text-slate-400 hover:text-red-600 p-0.5"
-                          title="Remove orthomosaic"
                         >
                           <Trash2 size={12} />
                         </button>
@@ -1175,10 +1069,11 @@ export default function App() {
               )}
 
               <button
+                disabled={isBusy}
                 onClick={() => inputRef.current?.click()}
-                className="w-full border border-dashed border-slate-300 bg-white rounded p-2.5 text-[11px] text-slate-600 hover:bg-sky-50/50 hover:border-sky-400 flex items-center justify-center gap-1.5"
+                className="w-full border border-dashed border-slate-300 bg-white rounded p-2.5 text-[11px] text-slate-600 hover:bg-sky-50/50 hover:border-sky-400 disabled:opacity-50 flex items-center justify-center gap-1.5"
               >
-                <FileUp size={14} /> Import Shapefile ZIP / GeoJSON
+                <FileUp size={14} /> {isBusy ? 'Importing...' : 'Import Shapefile ZIP / GeoJSON'}
               </button>
             </div>
           )}
@@ -1272,7 +1167,6 @@ export default function App() {
           </div>
         </aside>
 
-        {/* Center Viewport */}
         <main className="flex-1 min-w-0 flex flex-col">
           <div className="h-[40px] bg-white border-b border-slate-300 flex items-center justify-between px-3 gap-2 z-[500]">
             <div className="flex items-center gap-1.5 text-xs text-slate-600 truncate">
@@ -1313,7 +1207,6 @@ export default function App() {
           </div>
 
           <div className="flex-1 relative min-h-0 bg-slate-900 flex">
-            {/* Unified 2D Map Pane (persists across 2D and Split without losing layers or orthos) */}
             <div
               className={`${
                 viewMode === '2d'
@@ -1337,6 +1230,7 @@ export default function App() {
                 onCreateFeature={handleCreateFeature}
                 basemapEnabled={basemapEnabled}
                 basemapStyle={basemapStyle}
+                performanceMode={performanceMode}
               />
               <div className="absolute top-3 left-3 z-[500] bg-white/95 border border-slate-300 rounded px-2.5 py-1.5 text-[10px] text-slate-700 flex items-center gap-1.5">
                 <MapPin size={12} className="text-[#0079c1]" />{' '}
@@ -1353,11 +1247,10 @@ export default function App() {
                 </div>
               )}
               <div className="absolute bottom-3 left-3 z-[500] bg-white/95 border border-slate-300 rounded px-2.5 py-1.5 text-[10px] text-slate-700 flex items-center gap-1.5">
-                <Ruler size={12} /> Draw polyline / polygon / point to measure & create features
+                <Ruler size={12} /> Draw polyline / polygon / point to measure &amp; create features
               </div>
             </div>
 
-            {/* Unified 3D Scene Pane (persists across 3D and Split so switching panes never loses data) */}
             <div
               className={`${
                 viewMode === '3d'
@@ -1409,6 +1302,7 @@ export default function App() {
                 scenePreset={scenePreset}
                 basemapEnabled={basemapEnabled}
                 basemapStyle={basemapStyle}
+                performanceMode={performanceMode}
                 streetView={streetView}
                 onUpdateStreetView={patch => setStreetView(prev => ({ ...prev, ...patch }))}
                 selectedFeature={selectedFeature}
@@ -1564,7 +1458,6 @@ export default function App() {
           </footer>
         </main>
 
-        {/* Right Pane: Modify 3D Feature / 3D Model + Layer Editor */}
         {rightPaneOpen && (
           <aside className="w-[300px] shrink-0 bg-[#f8fafc] border-l border-slate-300 flex flex-col z-[850] overflow-y-auto">
             <div className="px-3 py-2 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
@@ -1746,10 +1639,14 @@ export default function App() {
                               selectedFeatObj.layer.extrusionHeight ??
                               30
                           )
-                          handleTransformFeature(selectedFeatObj.layer.id, selectedFeatObj.index, {
-                            dExtrude: targetH - currH
-                          })
+                          applyFeatureTransform(
+                            selectedFeatObj.layer.id,
+                            selectedFeatObj.index,
+                            { dExtrude: targetH - currH },
+                            'preview'
+                          )
                         }}
+                        onPointerUp={finalizePreview}
                         className="w-full accent-[#0079c1]"
                       />
                     </div>
@@ -1829,7 +1726,7 @@ export default function App() {
                             value={String(v ?? '')}
                             onChange={e => {
                               const val = e.target.value
-                              commitLayers(prev =>
+                              previewLayers(prev =>
                                 prev.map(l => {
                                   if (l.id !== selectedFeatObj.layer.id) return l
                                   const nf = l.data.features.map((f, idx) =>
@@ -1841,6 +1738,7 @@ export default function App() {
                                 })
                               )
                             }}
+                            onBlur={finalizePreview}
                             className="w-[135px] border border-slate-200 rounded px-1.5 py-0.5 text-slate-800"
                           />
                         </div>
@@ -1912,8 +1810,9 @@ export default function App() {
                     value={active.name}
                     onChange={e => {
                       const nextName = e.target.value
-                      commitLayers(old => old.map(l => (l.id === active.id ? { ...l, name: nextName } : l)))
+                      previewLayers(old => old.map(l => (l.id === active.id ? { ...l, name: nextName } : l)))
                     }}
+                    onBlur={finalizePreview}
                     className="w-full border border-slate-300 rounded px-2 py-1 text-xs text-slate-800"
                   />
                 </div>
@@ -1959,8 +1858,9 @@ export default function App() {
                       value={active.opacity}
                       onChange={e => {
                         const op = Number(e.target.value)
-                        commitLayers(old => old.map(l => (l.id === active.id ? { ...l, opacity: op } : l)))
+                        previewLayers(old => old.map(l => (l.id === active.id ? { ...l, opacity: op } : l)))
                       }}
+                      onPointerUp={finalizePreview}
                       className="w-full accent-[#0079c1]"
                     />
                   </div>
@@ -1978,10 +1878,11 @@ export default function App() {
                       value={active.extrusionHeight}
                       onChange={e => {
                         const ex = Number(e.target.value)
-                        commitLayers(old =>
+                        previewLayers(old =>
                           old.map(l => (l.id === active.id ? { ...l, extrusionHeight: ex } : l))
                         )
                       }}
+                      onPointerUp={finalizePreview}
                       className="w-full accent-[#0079c1]"
                     />
                   </div>
@@ -1999,10 +1900,11 @@ export default function App() {
                       value={active.elevationOffset}
                       onChange={e => {
                         const el = Number(e.target.value)
-                        commitLayers(old =>
+                        previewLayers(old =>
                           old.map(l => (l.id === active.id ? { ...l, elevationOffset: el } : l))
                         )
                       }}
+                      onPointerUp={finalizePreview}
                       className="w-full accent-[#0079c1]"
                     />
                   </div>

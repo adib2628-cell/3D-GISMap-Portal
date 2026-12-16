@@ -9,7 +9,6 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@vitejs/plugin-react": "^4.3.4",
     "leaflet": "^1.9.4",
     "leaflet-draw": "^1.0.4",
     "lucide-react": "^0.468.0",
@@ -26,6 +25,7 @@
     "three": "^0.172.0"
   },
   "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
     "@types/leaflet": "^1.9.15",
     "@types/leaflet-draw": "^1.0.12",
     "@types/react": "^18.3.18",
