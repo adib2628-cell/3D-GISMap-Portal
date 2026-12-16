@@ -166,9 +166,9 @@ export default function App() {
   const assetInputRef = useRef<HTMLInputElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const workerRef = useRef<Worker | null>(null)
-  const pendingWorkerRef = useRef<
-    Map<string, { resolve: (v: WorkerResponse) => void; reject: (e: Error) => void }>
-  >(new Map())
+  const pendingWorkerRef = useRef(
+    new Map<string, { resolve: (v: WorkerResponse) => void; reject: (e: Error) => void }>()
+  )
 
   useEffect(() => {
     try {

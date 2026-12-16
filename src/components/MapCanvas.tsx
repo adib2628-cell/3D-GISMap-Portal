@@ -132,7 +132,7 @@ export default function MapCanvas({
     layers.forEach(layer => {
       if (!layer.visible || !layer.data) return
 
-      const geoJsonLayer = L.geoJSON(layer.data as any, {
+      const geoJsonLayer = L.geoJSON<any>(layer.data as any, {
         style: feature => {
           const idx = layer.data.features.indexOf(feature as any)
           const isSel =

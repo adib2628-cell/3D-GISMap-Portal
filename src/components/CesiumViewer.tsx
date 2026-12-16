@@ -118,7 +118,7 @@ export default function CesiumViewer({
       vrButton: false,
       infoBox: false,
       selectionIndicator: false,
-      imageryProvider: false
+      baseLayer: false
     })
 
     const vectorDs = new Cesium.CustomDataSource('gis-vectors')
@@ -257,7 +257,7 @@ export default function CesiumViewer({
             position: Cesium.Cartesian3.fromDegrees(Number(lon), Number(lat), elevOffset + 4),
             point: {
               pixelSize: isSel ? 12 : 9,
-              color: isSel ? Cesium.Color.AMBER : baseColor,
+              color: isSel ? Cesium.Color.fromCssColorString('#f59e0b') : baseColor,
               outlineColor: Cesium.Color.WHITE,
               outlineWidth: 1.5
             }
@@ -271,7 +271,7 @@ export default function CesiumViewer({
             polyline: {
               positions,
               width: isSel ? 5 : 3,
-              material: isSel ? Cesium.Color.AMBER : baseColor
+              material: isSel ? Cesium.Color.fromCssColorString('#f59e0b') : baseColor
             }
           })
           ;(ent as any)._gisMeta = { kind: 'feature', layerId: layer.id, featureIndex: idx }
@@ -283,10 +283,10 @@ export default function CesiumViewer({
           })
           const ent = ds.entities.add({
             polygon: {
-              hierarchy: Cesium.PolygonHierarchy.fromDegreesArray(degrees),
+              hierarchy: new Cesium.PolygonHierarchy(Cesium.Cartesian3.fromDegreesArray(degrees)),
               height: elevOffset,
               extrudedHeight: elevOffset + Math.max(1, Number(heightVal)),
-              material: isSel ? Cesium.Color.AMBER.withAlpha(0.75) : baseColor,
+              material: isSel ? Cesium.Color.fromCssColorString('#f59e0b').withAlpha(0.75) : baseColor,
               outline: true,
               outlineColor: isSel ? Cesium.Color.WHITE : Cesium.Color.SLATEGRAY
             }
@@ -315,7 +315,7 @@ export default function CesiumViewer({
         box: {
           dimensions: new Cesium.Cartesian3(radius, radius, radius),
           material: isSel
-            ? Cesium.Color.AMBER.withAlpha(0.85)
+            ? Cesium.Color.fromCssColorString('#f59e0b').withAlpha(0.85)
             : Cesium.Color.SKYBLUE.withAlpha(0.75),
           outline: true,
           outlineColor: Cesium.Color.WHITE
