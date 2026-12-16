@@ -2,7 +2,7 @@ import type { Feature, FeatureCollection, Geometry } from 'geojson'
 
 export type GISFeature = Feature<Geometry, Record<string, unknown>>
 
-export type LayerCategory = 'Vector 3D' | 'Raster / DTM' | '3D Mesh (OBJ/GLB)'
+export type LayerCategory = 'Vector 3D' | 'Raster / DTM' | '3D Mesh (OBJ/GLB)' | 'I3S / SLPK'
 
 export type GISLayer = {
   id: string
@@ -55,7 +55,7 @@ export type Placed3DModel = {
   id: string
   name: string
   sourceName: string
-  format: 'OBJ' | 'GLB' | 'GLTF'
+  format: 'OBJ' | 'GLB' | 'GLTF' | 'SLPK'
   objText?: string
   mtlText?: string
   textureFiles?: File[]
@@ -88,3 +88,20 @@ export type OrthoOverlay = {
 }
 
 export type PerformanceMode = 'balanced' | 'performance'
+
+export type SlpkSummary = {
+  id: string
+  name: string
+  layerType: string
+  spatialReferenceWkid?: number
+  nodeCount: number
+  centerLon: number
+  centerLat: number
+  centerHeight: number
+  radiusM: number
+  entriesCount: number
+  meshPositions: number[]
+  meshNormals: number[]
+  meshColors: number[]
+  meshIndices: number[]
+}

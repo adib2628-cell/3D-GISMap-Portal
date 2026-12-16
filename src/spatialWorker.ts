@@ -1,5 +1,6 @@
 import type { FeatureCollection } from 'geojson'
 import shp from 'shpjs'
+import { parseSlpkBuffer, type ParsedSlpkResult } from './slpkParser'
 
 type JsonFeature = {
   type: 'Feature'
@@ -37,6 +38,7 @@ export type WorkerResponse =
       ok: true
       type: 'parse-file'
       collections: Array<{ name: string; data: FeatureCollection; sourceFormat: string }>
+      slpk?: ParsedSlpkResult
     }
   | {
       id: string
@@ -248,13 +250,23 @@ export async function parseSpatialBuffer(
     return [{ name: fileName, data: collection, sourceFormat: 'GeoJSON / JSON' }]
   }
 
-  throw new Error('Format belum disokong. Gunakan Shapefile ZIP (.zip), GeoJSON (.geojson) atau JSON spatial (.json).')
+  throw new Error('Format belum disokong. Gunakan Shapefile ZIP (.zip), GeoJSON (.geojson), JSON spatial (.json) atau I3S Scene Layer Package (.slpk).')
 }
 
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const msg = event.data
   try {
     if (msg.type === 'parse-file') {
+      if (msg.fileName.toLowerCase().endsWith('.slpk')) {
+        const slpk = await parseSlpkBuffer(msg.fileName, msg.buffer)
+        const collections =
+          slpk.featureCollection.features.length > 0
+            ? [{ name: `${msg.fileName} · Nodes`, data: slpk.featureCollection, sourceFormat: 'I3S SLPK' }]
+            : []
+        const res: WorkerResponse = { id: msg.id, ok: true, type: 'parse-file', collections, slpk }
+        self.postMessage(res)
+        return
+      }
       const collections = await parseSpatialBuffer(msg.fileName, msg.buffer)
       const res: WorkerResponse = { id: msg.id, ok: true, type: 'parse-file', collections }
       self.postMessage(res)

@@ -14,6 +14,7 @@ import type {
 import type { FeatureCollection } from 'geojson'
 import { useSpatialHistory } from './useSpatialHistory'
 import { parseSpatialBuffer, transformGeometrySync, type WorkerResponse } from './spatialWorker'
+import { parseSlpkBuffer, type ParsedSlpkResult } from './slpkParser'
 
 const palette = ['#e07b39', '#0079c1', '#10b981', '#8b5cf6', '#eab308', '#ec4899']
 
@@ -480,12 +481,73 @@ export default function App() {
     [commitLayers, layers.length]
   )
 
+  const registerSlpkResult = useCallback(
+    (slpk: ParsedSlpkResult) => {
+      if (slpk.featureCollection.features.length > 0) {
+        addData(`${slpk.name} (${slpk.layerType})`, slpk.featureCollection, 'I3S SLPK')
+      }
+      const modelId = `slpk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      const placed: Placed3DModel = {
+        id: modelId,
+        name: slpk.name,
+        sourceName: slpk.name,
+        format: 'SLPK',
+        lon: slpk.centerLon,
+        lat: slpk.centerLat,
+        height: slpk.centerHeight,
+        scale: 1,
+        headingDeg: 0,
+        pitchDeg: 0,
+        rollDeg: 0,
+        visible: true,
+        vertexCount: Math.floor(slpk.meshPositions.length / 3),
+        meshPositions: slpk.meshPositions,
+        meshNormals: slpk.meshNormals,
+        meshColors: slpk.meshColors,
+        meshIndices: slpk.meshIndices
+      }
+      setModels3D(prev => [...prev, placed])
+      setSelectedModelId(modelId)
+      setSelectedFeature(null)
+      setTarget([slpk.centerLat, slpk.centerLon])
+      setFocusTarget({
+        lon: slpk.centerLon,
+        lat: slpk.centerLat,
+        alt: Math.max(250, Math.round(slpk.radiusM * 3.5)),
+        seq: Date.now()
+      })
+      setMessage(
+        `Loaded SLPK (${slpk.layerType}) · ${slpk.nodeCount} nodes · ${slpk.entriesCount} entries at ${slpk.centerLat.toFixed(5)}, ${slpk.centerLon.toFixed(5)}`
+      )
+    },
+    [addData]
+  )
+
   async function handleUpload(file?: File) {
     if (!file) return
     setIsBusy(true)
     setMessage(`Processing ${file.name}...`)
     try {
       const buffer = await file.arrayBuffer()
+      if (file.name.toLowerCase().endsWith('.slpk')) {
+        try {
+          const res = await runWorker<Extract<WorkerResponse, { type: 'parse-file'; ok: true }>>({
+            type: 'parse-file',
+            fileName: file.name,
+            buffer
+          })
+          if (res.slpk) {
+            registerSlpkResult(res.slpk)
+            return
+          }
+        } catch {
+          // Fallback to main thread parser
+        }
+        const slpkDirect = await parseSlpkBuffer(file.name, buffer)
+        registerSlpkResult(slpkDirect)
+        return
+      }
+
       let items: Array<{ name: string; data: FeatureCollection; sourceFormat: string }>
       try {
         const res = await runWorker<Extract<WorkerResponse, { type: 'parse-file'; ok: true }>>({
@@ -665,14 +727,14 @@ export default function App() {
             <input
               ref={inputRef}
               type="file"
-              accept=".zip,.geojson,.json"
+              accept=".zip,.geojson,.json,.slpk"
               className="hidden"
               onChange={e => handleUpload(e.target.files?.[0])}
             />
             <input
               ref={assetInputRef}
               type="file"
-              accept=".tif,.tiff,.glb,.gltf,.obj,.mtl,.png,.jpg,.jpeg"
+              accept=".tif,.tiff,.glb,.gltf,.obj,.mtl,.slpk,.png,.jpg,.jpeg"
               multiple
               className="hidden"
               onChange={e => {
