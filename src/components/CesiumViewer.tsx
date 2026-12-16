@@ -57,6 +57,169 @@ const BASEMAP_URLS: Record<BasemapStyle, string> = {
     'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer'
 }
 
+type ParsedObjMesh = {
+  positions: number[]
+  normals: number[]
+  colors: number[]
+  indices: number[]
+  vertexCount: number
+}
+
+function parseMtlColors(mtlText?: string): Record<string, [number, number, number]> {
+  const map: Record<string, [number, number, number]> = {}
+  if (!mtlText) return map
+  let currentMat = ''
+  for (const rawLine of mtlText.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('#')) continue
+    const parts = line.split(/\s+/)
+    if (parts[0] === 'newmtl' && parts[1]) {
+      currentMat = parts[1]
+      if (!map[currentMat]) map[currentMat] = [0.72, 0.78, 0.86]
+    } else if ((parts[0] === 'Kd' || parts[0] === 'Ka') && currentMat && parts.length >= 4) {
+      const r = Math.min(1, Math.max(0, Number(parts[1]) || 0.72))
+      const g = Math.min(1, Math.max(0, Number(parts[2]) || 0.78))
+      const b = Math.min(1, Math.max(0, Number(parts[3]) || 0.86))
+      if (parts[0] === 'Kd' || !map[currentMat]) {
+        map[currentMat] = [r, g, b]
+      }
+    }
+  }
+  return map
+}
+
+function parseObjGeometry(objText: string, mtlText?: string): ParsedObjMesh {
+  const rawVerts: Array<[number, number, number, [number, number, number]?]> = []
+  const rawNormals: Array<[number, number, number]> = []
+  const matColors = parseMtlColors(mtlText)
+  let activeColor: [number, number, number] = [0.65, 0.74, 0.85]
+
+  const positions: number[] = []
+  const normals: number[] = []
+  const colors: number[] = []
+  const indices: number[] = []
+
+  const vertexKeyToIndex = new Map<string, number>()
+
+  const getOrAddVertex = (vIdx: number, nIdx: number, col: [number, number, number]): number => {
+    const key = `${vIdx}/${nIdx}/${col[0].toFixed(3)},${col[1].toFixed(3)},${col[2].toFixed(3)}`
+    const existing = vertexKeyToIndex.get(key)
+    if (existing !== undefined) return existing
+
+    const v = rawVerts[vIdx] || [0, 0, 0]
+    const vx = v[0]
+    const vy = v[1]
+    const vz = v[2]
+
+    // Map OBJ coordinates (x, y, z) into local ENU meters (East, North, Up)
+    // Standard OBJ often uses Y-up; if z looks like elevation, keep consistent right-handed frame
+    const east = vx
+    const north = -vz
+    const up = vy
+
+    positions.push(east, north, up)
+
+    if (nIdx >= 0 && rawNormals[nIdx]) {
+      const n = rawNormals[nIdx]
+      normals.push(n[0], -n[2], n[1])
+    } else {
+      normals.push(0, 0, 1)
+    }
+
+    const vCol = v[3] || col
+    colors.push(vCol[0], vCol[1], vCol[2], 1.0)
+
+    const nextIdx = positions.length / 3 - 1
+    vertexKeyToIndex.set(key, nextIdx)
+    return nextIdx
+  }
+
+  for (const rawLine of objText.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('#')) continue
+    const parts = line.split(/\s+/)
+    const tag = parts[0]
+
+    if (tag === 'v' && parts.length >= 4) {
+      const x = Number(parts[1])
+      const y = Number(parts[2])
+      const z = Number(parts[3])
+      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+        let rgb: [number, number, number] | undefined
+        if (parts.length >= 7) {
+          const rRaw = Number(parts[4])
+          const gRaw = Number(parts[5])
+          const bRaw = Number(parts[6])
+          if (Number.isFinite(rRaw) && Number.isFinite(gRaw) && Number.isFinite(bRaw)) {
+            const norm = rRaw > 1 || gRaw > 1 || bRaw > 1 ? 255 : 1
+            rgb = [
+              Math.min(1, Math.max(0, rRaw / norm)),
+              Math.min(1, Math.max(0, gRaw / norm)),
+              Math.min(1, Math.max(0, bRaw / norm))
+            ]
+          }
+        }
+        rawVerts.push([x, y, z, rgb])
+      }
+    } else if (tag === 'vn' && parts.length >= 4) {
+      const nx = Number(parts[1])
+      const ny = Number(parts[2])
+      const nz = Number(parts[3])
+      if (Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz)) {
+        rawNormals.push([nx, ny, nz])
+      }
+    } else if (tag === 'usemtl' && parts[1]) {
+      activeColor = matColors[parts[1]] || [0.68, 0.76, 0.86]
+    } else if (tag === 'f' && parts.length >= 4) {
+      const faceVerts: number[] = []
+      for (let i = 1; i < parts.length; i++) {
+        const token = parts[i]
+        const segs = token.split('/')
+        const vRaw = parseInt(segs[0], 10)
+        if (!Number.isFinite(vRaw) || vRaw === 0) continue
+        const vIdx = vRaw > 0 ? vRaw - 1 : rawVerts.length + vRaw
+
+        let nIdx = -1
+        if (segs.length >= 3 && segs[2]) {
+          const nRaw = parseInt(segs[2], 10)
+          if (Number.isFinite(nRaw) && nRaw !== 0) {
+            nIdx = nRaw > 0 ? nRaw - 1 : rawNormals.length + nRaw
+          }
+        }
+        faceVerts.push(getOrAddVertex(vIdx, nIdx, activeColor))
+      }
+
+      for (let i = 1; i + 1 < faceVerts.length; i++) {
+        indices.push(faceVerts[0], faceVerts[i], faceVerts[i + 1])
+      }
+    }
+  }
+
+  return {
+    positions,
+    normals,
+    colors,
+    indices,
+    vertexCount: rawVerts.length
+  }
+}
+
+function buildModelTransformMatrix(model: Placed3DModel): Cesium.Matrix4 {
+  const origin = Cesium.Cartesian3.fromDegrees(model.lon, model.lat, model.height)
+  const hpr = new Cesium.HeadingPitchRoll(
+    Cesium.Math.toRadians(model.headingDeg || 0),
+    Cesium.Math.toRadians(model.pitchDeg || 0),
+    Cesium.Math.toRadians(model.rollDeg || 0)
+  )
+  const enuMatrix = Cesium.Transforms.headingPitchRollToFixedFrame(origin, hpr)
+  const s = Math.max(0.01, model.scale || 1)
+  return Cesium.Matrix4.multiplyByScale(
+    enuMatrix,
+    new Cesium.Cartesian3(s, s, s),
+    new Cesium.Matrix4()
+  )
+}
+
 export default function CesiumViewer({
   files,
   layers,
@@ -84,7 +247,8 @@ export default function CesiumViewer({
   const viewerRef = useRef<Cesium.Viewer | null>(null)
   const imageryRef = useRef<Cesium.ImageryLayer | null>(null)
   const vectorCollectionRef = useRef<Cesium.CustomDataSource | null>(null)
-  const modelCollectionRef = useRef<Cesium.CustomDataSource | null>(null)
+  const meshPrimitivesMapRef = useRef<Map<string, Cesium.Primitive>>(new Map())
+  const processedBatchKeysRef = useRef<Set<string>>(new Set())
 
   const toolRef = useRef<EditorTool>(activeTool)
   const streetViewRef = useRef<StreetViewState>(streetView)
@@ -92,6 +256,8 @@ export default function CesiumViewer({
   const onSelectModelRef = useRef(onSelectModel)
   const onCreateAtRef = useRef(onCreateFeatureAt)
   const onUpdateStreetViewRef = useRef(onUpdateStreetView)
+  const onAdd3DModelRef = useRef(onAdd3DModel)
+  const onAddOrthoOverlayRef = useRef(onAddOrthoOverlay)
   const onStatusRef = useRef(onStatus)
 
   toolRef.current = activeTool
@@ -100,6 +266,8 @@ export default function CesiumViewer({
   onSelectModelRef.current = onSelectModel
   onCreateAtRef.current = onCreateFeatureAt
   onUpdateStreetViewRef.current = onUpdateStreetView
+  onAdd3DModelRef.current = onAdd3DModel
+  onAddOrthoOverlayRef.current = onAddOrthoOverlay
   onStatusRef.current = onStatus
 
   useEffect(() => {
@@ -122,9 +290,7 @@ export default function CesiumViewer({
     })
 
     const vectorDs = new Cesium.CustomDataSource('gis-vectors')
-    const modelDs = new Cesium.CustomDataSource('gis-models-3d')
     viewer.dataSources.add(vectorDs)
-    viewer.dataSources.add(modelDs)
 
     viewer.camera.setView({
       destination: Cesium.Cartesian3.fromDegrees(101.505, 3.138, 1400)
@@ -157,12 +323,19 @@ export default function CesiumViewer({
       }
 
       const picked = viewer.scene.pick(movement.position)
-      const entity = picked?.id as Cesium.Entity | undefined
-      const meta = (entity as any)?._gisMeta
-      if (meta?.kind === 'feature') {
-        onSelectFeatureRef.current({ layerId: meta.layerId, featureIndex: meta.featureIndex })
-      } else if (meta?.kind === 'model') {
-        onSelectModelRef.current(meta.modelId)
+      if (picked) {
+        const idObj = picked.id
+        if (typeof idObj === 'string' && idObj.startsWith('mesh-model:')) {
+          onSelectModelRef.current(idObj.replace('mesh-model:', ''))
+          return
+        }
+        const entity = idObj as Cesium.Entity | undefined
+        const meta = (entity as any)?._gisMeta
+        if (meta?.kind === 'feature') {
+          onSelectFeatureRef.current({ layerId: meta.layerId, featureIndex: meta.featureIndex })
+        } else if (meta?.kind === 'model') {
+          onSelectModelRef.current(meta.modelId)
+        }
       }
     }, Cesium.ScreenSpaceEventType.LEFT_CLICK)
 
@@ -180,15 +353,19 @@ export default function CesiumViewer({
 
     viewerRef.current = viewer
     vectorCollectionRef.current = vectorDs
-    modelCollectionRef.current = modelDs
 
     return () => {
       handler.destroy()
+      meshPrimitivesMapRef.current.forEach(prim => {
+        if (!viewer.scene.isDestroyed()) {
+          viewer.scene.primitives.remove(prim)
+        }
+      })
+      meshPrimitivesMapRef.current.clear()
       viewer.destroy()
       viewerRef.current = null
       imageryRef.current = null
       vectorCollectionRef.current = null
-      modelCollectionRef.current = null
     }
   }, [])
 
@@ -286,7 +463,9 @@ export default function CesiumViewer({
               hierarchy: new Cesium.PolygonHierarchy(Cesium.Cartesian3.fromDegreesArray(degrees)),
               height: elevOffset,
               extrudedHeight: elevOffset + Math.max(1, Number(heightVal)),
-              material: isSel ? Cesium.Color.fromCssColorString('#f59e0b').withAlpha(0.75) : baseColor,
+              material: isSel
+                ? Cesium.Color.fromCssColorString('#f59e0b').withAlpha(0.75)
+                : baseColor,
               outline: true,
               outlineColor: isSel ? Cesium.Color.WHITE : Cesium.Color.SLATEGRAY
             }
@@ -299,49 +478,176 @@ export default function CesiumViewer({
     ds.entities.resumeEvents()
   }, [layers, selectedFeature])
 
+  // Render real 3D mesh geometry (XYZ vertices + RGB colors) in Cesium Scene primitives
   useEffect(() => {
-    const ds = modelCollectionRef.current
-    if (!ds) return
+    const viewer = viewerRef.current
+    if (!viewer || viewer.scene.isDestroyed()) return
 
-    ds.entities.suspendEvents()
-    ds.entities.removeAll()
-
-    models3D.forEach(model => {
-      if (!model.visible) return
-      const isSel = selectedModelId === model.id
-      const radius = Math.max(4, 10 * model.scale)
-      const ent = ds.entities.add({
-        position: Cesium.Cartesian3.fromDegrees(model.lon, model.lat, model.height),
-        box: {
-          dimensions: new Cesium.Cartesian3(radius, radius, radius),
-          material: isSel
-            ? Cesium.Color.fromCssColorString('#f59e0b').withAlpha(0.85)
-            : Cesium.Color.SKYBLUE.withAlpha(0.75),
-          outline: true,
-          outlineColor: Cesium.Color.WHITE
-        }
-      })
-      ;(ent as any)._gisMeta = { kind: 'model', modelId: model.id }
+    const activeIds = new Set(models3D.map(m => m.id))
+    meshPrimitivesMapRef.current.forEach((prim, id) => {
+      if (!activeIds.has(id)) {
+        viewer.scene.primitives.remove(prim)
+        meshPrimitivesMapRef.current.delete(id)
+      }
     })
 
-    ds.entities.resumeEvents()
+    models3D.forEach(model => {
+      let prim = meshPrimitivesMapRef.current.get(model.id)
+
+      if (!model.visible) {
+        if (prim) prim.show = false
+        return
+      }
+
+      if (!prim) {
+        const posArr =
+          model.meshPositions && model.meshPositions.length >= 9
+            ? new Float64Array(model.meshPositions)
+            : new Float64Array([
+                -5, -5, 0, 5, -5, 0, 5, 5, 0, -5, 5, 0,
+                -5, -5, 10, 5, -5, 10, 5, 5, 10, -5, 5, 10
+              ])
+
+        const idxArr =
+          model.meshIndices && model.meshIndices.length >= 3
+            ? new Uint32Array(model.meshIndices)
+            : new Uint32Array([
+                0, 1, 2, 0, 2, 3,
+                4, 5, 6, 4, 6, 7,
+                0, 1, 5, 0, 5, 4,
+                1, 2, 6, 1, 6, 5,
+                2, 3, 7, 2, 7, 6,
+                3, 0, 4, 3, 4, 7
+              ])
+
+        const geom = new Cesium.Geometry({
+          attributes: {
+            position: new Cesium.GeometryAttribute({
+              componentDatatype: Cesium.ComponentDatatype.DOUBLE,
+              componentsPerAttribute: 3,
+              values: posArr
+            })
+          },
+          indices: idxArr,
+          primitiveType: Cesium.PrimitiveType.TRIANGLES,
+          boundingSphere: Cesium.BoundingSphere.fromVertices(Array.from(posArr))
+        })
+
+        const isSel = selectedModelId === model.id
+        const baseTint =
+          model.meshColors && model.meshColors.length >= 3
+            ? new Cesium.Color(
+                Math.min(1, model.meshColors[0] * (isSel ? 1.2 : 1)),
+                Math.min(1, model.meshColors[1] * (isSel ? 1.15 : 1)),
+                Math.min(1, model.meshColors[2] * (isSel ? 0.9 : 1)),
+                0.95
+              )
+            : isSel
+              ? Cesium.Color.fromCssColorString('#f59e0b').withAlpha(0.92)
+              : Cesium.Color.fromCssColorString('#38bdf8').withAlpha(0.88)
+
+        prim = new Cesium.Primitive({
+          geometryInstances: new Cesium.GeometryInstance({
+            id: `mesh-model:${model.id}`,
+            geometry: geom,
+            modelMatrix: buildModelTransformMatrix(model),
+            attributes: {
+              color: Cesium.ColorGeometryInstanceAttribute.fromColor(baseTint)
+            }
+          }),
+          appearance: new Cesium.PerInstanceColorAppearance({
+            flat: false,
+            translucent: false
+          }),
+          asynchronous: false
+        })
+        viewer.scene.primitives.add(prim)
+        meshPrimitivesMapRef.current.set(model.id, prim)
+      } else {
+        prim.show = true
+        prim.modelMatrix = buildModelTransformMatrix(model)
+      }
+    })
   }, [models3D, selectedModelId])
 
+  // Process uploaded files once per batch signature without duplicating OBJ entries
   useEffect(() => {
     if (!files || files.length === 0) return
-    files.forEach(f => {
-      const lower = f.name.toLowerCase()
-      if (lower.endsWith('.obj') || lower.endsWith('.glb') || lower.endsWith('.gltf')) {
-        const format: Placed3DModel['format'] = lower.endsWith('.glb')
-          ? 'GLB'
-          : lower.endsWith('.gltf')
-            ? 'GLTF'
-            : 'OBJ'
-        const newModel: Placed3DModel = {
+
+    const batchKey = files
+      .map(f => `${f.name}:${f.size}:${f.lastModified}`)
+      .sort()
+      .join('|')
+
+    if (processedBatchKeysRef.current.has(batchKey)) return
+    processedBatchKeysRef.current.add(batchKey)
+
+    const objFiles = files.filter(f => f.name.toLowerCase().endsWith('.obj'))
+    const mtlFiles = files.filter(f => f.name.toLowerCase().endsWith('.mtl'))
+    const glbGltfFiles = files.filter(f => {
+      const n = f.name.toLowerCase()
+      return n.endsWith('.glb') || n.endsWith('.gltf')
+    })
+    const imageFiles = files.filter(f => {
+      const n = f.name.toLowerCase()
+      return n.endsWith('.png') || n.endsWith('.jpg') || n.endsWith('.jpeg')
+    })
+
+    const textureUrls: Record<string, string> = {}
+    imageFiles.forEach(img => {
+      textureUrls[img.name] = URL.createObjectURL(img)
+    })
+
+    const loadMtlText = async (): Promise<string | undefined> => {
+      if (mtlFiles.length === 0) return undefined
+      const texts = await Promise.all(mtlFiles.map(m => m.text()))
+      return texts.join('\n')
+    }
+
+    ;(async () => {
+      const mtlText = await loadMtlText()
+
+      for (const objFile of objFiles) {
+        const objText = await objFile.text()
+        const parsed = parseObjGeometry(objText, mtlText)
+        const model: Placed3DModel = {
           id: `model-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          name: f.name,
-          sourceName: f.name,
-          format,
+          name: objFile.name,
+          sourceName: objFile.name,
+          format: 'OBJ',
+          objText,
+          mtlText,
+          textureFiles: imageFiles,
+          textureUrls,
+          lon: 101.505,
+          lat: 3.138,
+          height: 15,
+          scale: 1,
+          headingDeg: 0,
+          pitchDeg: 0,
+          rollDeg: 0,
+          visible: true,
+          vertexCount: parsed.vertexCount,
+          meshPositions: parsed.positions,
+          meshNormals: parsed.normals,
+          meshColors: parsed.colors,
+          meshIndices: parsed.indices
+        }
+        onAdd3DModelRef.current(model)
+        onStatusRef.current(
+          `Loaded ${objFile.name} (${parsed.vertexCount.toLocaleString()} XYZ vertices, ${imageFiles.length} textures)`
+        )
+      }
+
+      for (const gFile of glbGltfFiles) {
+        const lower = gFile.name.toLowerCase()
+        const modelUrl = URL.createObjectURL(gFile)
+        onAdd3DModelRef.current({
+          id: `model-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: gFile.name,
+          sourceName: gFile.name,
+          format: lower.endsWith('.glb') ? 'GLB' : 'GLTF',
+          modelUrl,
           lon: 101.505,
           lat: 3.138,
           height: 15,
@@ -350,31 +656,28 @@ export default function CesiumViewer({
           pitchDeg: 0,
           rollDeg: 0,
           visible: true
-        }
-        if (format === 'OBJ') {
-          f.text().then(txt => {
-            onAdd3DModel({ ...newModel, objText: txt })
-          })
-        } else {
-          const modelUrl = URL.createObjectURL(f)
-          onAdd3DModel({ ...newModel, modelUrl })
-        }
-      } else if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
-        const imageUrl = URL.createObjectURL(f)
-        const overlay: OrthoOverlay = {
-          id: `ortho-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          name: f.name,
-          imageUrl,
-          west: 101.498,
-          south: 3.134,
-          east: 101.512,
-          north: 3.142,
-          visible: true
-        }
-        onAddOrthoOverlay(overlay)
+        })
       }
-    })
-  }, [files, onAdd3DModel, onAddOrthoOverlay])
+
+      // If only images are uploaded (without OBJ/GLB), add as orthomosaic overlays
+      if (objFiles.length === 0 && glbGltfFiles.length === 0 && imageFiles.length > 0) {
+        imageFiles.forEach(img => {
+          const url = textureUrls[img.name] || URL.createObjectURL(img)
+          const overlay: OrthoOverlay = {
+            id: `ortho-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            name: img.name,
+            imageUrl: url,
+            west: 101.498,
+            south: 3.134,
+            east: 101.512,
+            north: 3.142,
+            visible: true
+          }
+          onAddOrthoOverlayRef.current(overlay)
+        })
+      }
+    })()
+  }, [files])
 
   useEffect(() => {
     const viewer = viewerRef.current

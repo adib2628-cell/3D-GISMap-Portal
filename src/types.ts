@@ -59,6 +59,7 @@ export type Placed3DModel = {
   objText?: string
   mtlText?: string
   textureFiles?: File[]
+  textureUrls?: Record<string, string>
   modelUrl?: string
   lon: number
   lat: number
@@ -69,6 +70,10 @@ export type Placed3DModel = {
   rollDeg: number
   visible: boolean
   vertexCount?: number
+  meshPositions?: number[]
+  meshNormals?: number[]
+  meshColors?: number[]
+  meshIndices?: number[]
 }
 
 export type OrthoOverlay = {
