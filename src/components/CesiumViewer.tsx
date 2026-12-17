@@ -152,29 +152,38 @@ function parseObjGeometry(objText: string, mtlText?: string): ParsedObjMesh {
     if (existing !== undefined) return existing
 
     const v = rawVerts[vIdx] || [0, 0, 0]
-    // Preserve right-handed orientation in ENU: East = x - cx, North = y - cy (or z), Up = z - cz
-    // Many GIS/drone OBJ exports have X=East, Y=North, Z=Up OR X=East, Y=Up, Z=-North.
-    // Detect if Y span is much larger than Z span while Z is near zero (typical Y-up mesh):
-    const spanX = maxX - minX
-    const spanY = maxY - minY
-    const spanZ = maxZ - minZ
+    const spanX = Math.max(0.001, maxX - minX)
+    const spanY = Math.max(0.001, maxY - minY)
+    const spanZ = Math.max(0.001, maxZ - minZ)
 
-    let east = v[0] - centerX
-    let north = v[1] - centerY
-    let up = v[2] - centerZ
+    const dx = v[0] - centerX
+    const dy = v[1] - ((minY + maxY) * 0.5)
+    const dz = v[2] - centerZ
 
-    if (spanY > spanZ * 2 && spanX > 0) {
-      // Y-up 3D mesh -> convert to ENU (East = X, North = -Z, Up = Y - minY)
-      east = v[0] - centerX
-      north = -(v[2] - centerZ)
-      up = v[1] - minY
-    } else if (minZ < Infinity && maxZ > -Infinity) {
-      // Z-up GIS/survey mesh -> East = X - cx, North = Y - cy, Up = Z - minZ
-      const baseZ = Number.isFinite(minZ) ? minZ : 0
-      east = v[0] - centerX
-      north = v[1] - ((minY + maxY) * 0.5)
-      up = v[2] - baseZ
+    // Auto-detect vertical axis (smallest span among X, Y, Z for typical ground/building blocks)
+    // and map largest two spans to East/North so horizontal meshes never stand up as vertical fins.
+    let east = dx
+    let north = dy
+    let up = v[2] - (Number.isFinite(minZ) ? minZ : 0)
+
+    if (spanY < spanX && spanY < spanZ) {
+      // Y is vertical (Y-up)
+      east = dx
+      north = -dz
+      up = v[1] - (Number.isFinite(minY) ? minY : 0)
+    } else if (spanX < spanY && spanX < spanZ) {
+      // X is vertical
+      east = dy
+      north = dz
+      up = v[0] - (Number.isFinite(minX) ? minX : 0)
     }
+
+    // Clamp extreme unscaled coordinates (> 2000m) into manageable local meters
+    const maxSpan = Math.max(spanX, spanY, spanZ)
+    const normFactor = maxSpan > 2000 ? 2000 / maxSpan : maxSpan < 0.5 ? 20 / maxSpan : 1
+    east *= normFactor
+    north *= normFactor
+    up *= normFactor
 
     positions.push(east, north, up)
 
@@ -754,8 +763,17 @@ export default function CesiumViewer({
         onAdd3DModelRef.current(model)
         onSelectModelRef.current(model.id)
         if (viewerRef.current && !viewerRef.current.scene.isDestroyed()) {
+          let maxR = 40
+          for (let i = 0; i < parsed.positions.length; i += 3) {
+            const px = parsed.positions[i]
+            const py = parsed.positions[i + 1]
+            const pz = parsed.positions[i + 2]
+            const dist = Math.sqrt(px * px + py * py + pz * pz)
+            if (dist > maxR && dist < 5000) maxR = dist
+          }
+          const flyAlt = Math.max(140, Math.min(4000, Math.round(model.height + maxR * 2.2)))
           viewerRef.current.camera.flyTo({
-            destination: Cesium.Cartesian3.fromDegrees(model.lon, model.lat, Math.max(120, model.height + 160)),
+            destination: Cesium.Cartesian3.fromDegrees(model.lon, model.lat, flyAlt),
             duration: 0.9
           })
         }
