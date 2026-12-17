@@ -15,7 +15,7 @@ import type { FeatureCollection } from 'geojson'
 import { useSpatialHistory } from './useSpatialHistory'
 import { parseSpatialBuffer, transformGeometrySync, type WorkerResponse } from './spatialWorker'
 import { parseSlpkBuffer, type ParsedSlpkResult } from './slpkParser'
-import { formatCoordForProjection, kertauPinangToLonLat, type ProjectionCode } from './kertauPinangGrid'
+import { formatCoordForProjection, kertauPinangToLonLat, lonLatToKertauPinang, type ProjectionCode } from './kertauPinangGrid'
 
 const palette = ['#e07b39', '#0079c1', '#10b981', '#8b5cf6', '#eab308', '#ec4899']
 
@@ -1333,6 +1333,7 @@ export default function App() {
                 basemapEnabled={basemapEnabled}
                 basemapStyle={basemapStyle}
                 performanceMode={performanceMode}
+                projection={projection}
               />
               <div className="absolute top-3 left-3 z-[500] bg-white/95 border border-slate-300 rounded px-2.5 py-1.5 text-[10px] text-slate-700 flex items-center gap-1.5">
                 <MapPin size={12} className="text-[#0079c1]" />{' '}
@@ -1405,6 +1406,7 @@ export default function App() {
                 basemapEnabled={basemapEnabled}
                 basemapStyle={basemapStyle}
                 performanceMode={performanceMode}
+                projection={projection}
                 streetView={streetView}
                 onUpdateStreetView={patch => setStreetView(prev => ({ ...prev, ...patch }))}
                 selectedFeature={selectedFeature}
@@ -1614,6 +1616,12 @@ export default function App() {
                         Vertices: {selectedModel.vertexCount.toLocaleString()}
                       </div>
                     )}
+                    <div className="text-[10px] font-mono text-slate-600 bg-slate-50 border border-slate-200 rounded p-1.5">
+                      {(() => {
+                        const [e, n] = lonLatToKertauPinang(selectedModel.lon, selectedModel.lat)
+                        return `E ${e.toFixed(2)}m · N ${n.toFixed(2)}m · Z ${selectedModel.height.toFixed(1)}m`
+                      })()}
+                    </div>
 
                     <div>
                       <div className="flex justify-between text-[10px]">

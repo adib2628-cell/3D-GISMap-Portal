@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import * as Cesium from 'cesium'
 import 'cesium/Build/Cesium/Widgets/widgets.css'
 import Gizmo3D from './Gizmo3D'
+import { kertauPinangToLonLat, type ProjectionCode } from '../kertauPinangGrid'
 import type {
   BasemapStyle,
   EditorTool,
@@ -36,6 +37,7 @@ type Props = {
   basemapEnabled: boolean
   basemapStyle: BasemapStyle
   performanceMode?: PerformanceMode
+  projection?: ProjectionCode
   streetView: StreetViewState
   onUpdateStreetView: (patch: Partial<StreetViewState>) => void
   selectedFeature: FeatureSelection
@@ -63,11 +65,19 @@ type ParsedObjMesh = {
   colors: number[]
   indices: number[]
   vertexCount: number
+  embedLon?: number
+  embedLat?: number
 }
 
-function parseMtlColors(mtlText?: string): Record<string, [number, number, number]> {
-  const map: Record<string, [number, number, number]> = {}
-  if (!mtlText) return map
+type MtlInfo = {
+  colors: Record<string, [number, number, number]>
+  maps: Record<string, string>
+}
+
+function parseMtlInfo(mtlText?: string): MtlInfo {
+  const colors: Record<string, [number, number, number]> = {}
+  const maps: Record<string, string> = {}
+  if (!mtlText) return { colors, maps }
   let currentMat = ''
   for (const rawLine of mtlText.split(/\r?\n/)) {
     const line = rawLine.trim()
@@ -75,24 +85,112 @@ function parseMtlColors(mtlText?: string): Record<string, [number, number, numbe
     const parts = line.split(/\s+/)
     if (parts[0] === 'newmtl' && parts[1]) {
       currentMat = parts[1]
-      if (!map[currentMat]) map[currentMat] = [0.72, 0.78, 0.86]
+      if (!colors[currentMat]) colors[currentMat] = [0.72, 0.78, 0.86]
     } else if ((parts[0] === 'Kd' || parts[0] === 'Ka') && currentMat && parts.length >= 4) {
       const r = Math.min(1, Math.max(0, Number(parts[1]) || 0.72))
       const g = Math.min(1, Math.max(0, Number(parts[2]) || 0.78))
       const b = Math.min(1, Math.max(0, Number(parts[3]) || 0.86))
-      if (parts[0] === 'Kd' || !map[currentMat]) {
-        map[currentMat] = [r, g, b]
+      if (parts[0] === 'Kd' || !colors[currentMat]) {
+        colors[currentMat] = [r, g, b]
       }
+    } else if (parts[0] === 'map_Kd' && currentMat && parts.length >= 2) {
+      const texName = parts[parts.length - 1].replace(/\\/g, '/').split('/').pop() || ''
+      if (texName) maps[currentMat] = texName.toLowerCase()
     }
   }
-  return map
+  return { colors, maps }
 }
 
-function parseObjGeometry(objText: string, mtlText?: string): ParsedObjMesh {
+type TextureSampler = {
+  sampleRgb: (texName: string | undefined, u: number, v: number) => [number, number, number] | null
+  fallbackRgb: () => [number, number, number] | null
+}
+
+async function createTextureSampler(imageFiles: File[]): Promise<TextureSampler> {
+  const canvasSamplers: Array<{
+    key: string
+    width: number
+    height: number
+    data: Uint8ClampedArray
+  }> = []
+
+  for (const file of imageFiles) {
+    try {
+      const bitmap = await createImageBitmap(file)
+      const w = Math.min(512, bitmap.width)
+      const h = Math.min(512, bitmap.height)
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, w)
+      canvas.height = Math.max(1, h)
+      const ctx = canvas.getContext('2d')
+      if (ctx) {
+        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height)
+        canvasSamplers.push({
+          key: file.name.toLowerCase(),
+          width: canvas.width,
+          height: canvas.height,
+          data: imgData.data
+        })
+      }
+      bitmap.close()
+    } catch {
+      // Skip unreadable image file
+    }
+  }
+
+  const sampleFromEntry = (
+    entry: { width: number; height: number; data: Uint8ClampedArray },
+    u: number,
+    v: number
+  ): [number, number, number] => {
+    const wrappedU = ((u % 1) + 1) % 1
+    const wrappedV = 1 - (((v % 1) + 1) % 1)
+    const px = Math.min(entry.width - 1, Math.max(0, Math.floor(wrappedU * entry.width)))
+    const py = Math.min(entry.height - 1, Math.max(0, Math.floor(wrappedV * entry.height)))
+    const idx = (py * entry.width + px) * 4
+    return [entry.data[idx] / 255, entry.data[idx + 1] / 255, entry.data[idx + 2] / 255]
+  }
+
+  return {
+    sampleRgb(texName, u, v) {
+      if (canvasSamplers.length === 0) return null
+      if (texName) {
+        const lower = texName.toLowerCase()
+        const exact = canvasSamplers.find(s => s.key === lower || s.key.startsWith(lower))
+        if (exact) return sampleFromEntry(exact, u, v)
+      }
+      // Distribute across available tile textures cleanly when multiple tiles exist (e.g. BlockR_0_0..BlockR_3_2)
+      const tileIdx = Math.abs(Math.floor(u * 4) + Math.floor(v * 4)) % canvasSamplers.length
+      return sampleFromEntry(canvasSamplers[tileIdx], u, v)
+    },
+    fallbackRgb() {
+      if (canvasSamplers.length === 0) return null
+      const first = canvasSamplers[0]
+      let rSum = 0, gSum = 0, bSum = 0, count = 0
+      for (let i = 0; i < first.data.length; i += 16) {
+        rSum += first.data[i] / 255
+        gSum += first.data[i + 1] / 255
+        bSum += first.data[i + 2] / 255
+        count++
+      }
+      if (count === 0) return null
+      return [rSum / count, gSum / count, bSum / count]
+    }
+  }
+}
+
+function parseObjGeometry(
+  objText: string,
+  mtlText?: string,
+  sampler?: TextureSampler
+): ParsedObjMesh {
   const rawVerts: Array<[number, number, number, [number, number, number]?]> = []
+  const rawUvs: Array<[number, number]> = []
   const rawNormals: Array<[number, number, number]> = []
-  const matColors = parseMtlColors(mtlText)
+  const mtlInfo = parseMtlInfo(mtlText)
   let activeColor: [number, number, number] = [0.72, 0.78, 0.86]
+  let activeMap: string | undefined
 
   let minX = Infinity, minY = Infinity, minZ = Infinity
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity
@@ -125,6 +223,12 @@ function parseObjGeometry(objText: string, mtlText?: string): ParsedObjMesh {
         }
         rawVerts.push([x, y, z, rgb])
       }
+    } else if (parts[0] === 'vt' && parts.length >= 3) {
+      const u = Number(parts[1])
+      const v = Number(parts[2])
+      if (Number.isFinite(u) && Number.isFinite(v)) {
+        rawUvs.push([u, v])
+      }
     } else if (parts[0] === 'vn' && parts.length >= 4) {
       const nx = Number(parts[1])
       const ny = Number(parts[2])
@@ -135,8 +239,33 @@ function parseObjGeometry(objText: string, mtlText?: string): ParsedObjMesh {
     }
   }
 
-  const centerX = Number.isFinite(minX) && Number.isFinite(maxX) ? (minX + maxX) * 0.5 : 0
+  // Detect if raw X/Y look like Kertau Pinang Grid (EPSG:4395) Easting/Northing in meters (e.g. Easting ~ -100000..+100000, Northing ~ -100000..+100000)
+  let embedLon: number | undefined
+  let embedLat: number | undefined
+  const midX = Number.isFinite(minX) && Number.isFinite(maxX) ? (minX + maxX) * 0.5 : 0
+  const midY = Number.isFinite(minY) && Number.isFinite(maxY) ? (minY + maxY) * 0.5 : 0
+
+  if (Math.abs(midX) > 200 && Math.abs(midX) < 250000 && Math.abs(midY) > 200 && Math.abs(midY) < 250000) {
+    try {
+      const [convLon, convLat] = kertauPinangToLonLat(midX, midY)
+      if (convLon >= 99 && convLon <= 105 && convLat >= 1 && convLat <= 7) {
+        embedLon = convLon
+        embedLat = convLat
+      }
+    } catch {
+      // Fallback to default center
+    }
+  }
+
+  const centerX = embedLon !== undefined ? midX : Number.isFinite(minX) && Number.isFinite(maxX) ? (minX + maxX) * 0.5 : 0
+  const centerY = embedLat !== undefined ? midY : Number.isFinite(minY) && Number.isFinite(maxY) ? (minY + maxY) * 0.5 : 0
   const centerZ = Number.isFinite(minZ) && Number.isFinite(maxZ) ? (minZ + maxZ) * 0.5 : 0
+
+  const spanX = Math.max(0.001, maxX - minX)
+  const spanY = Math.max(0.001, maxY - minY)
+  const spanZ = Math.max(0.001, maxZ - minZ)
+  const maxSpan = Math.max(spanX, spanY, spanZ)
+  const normFactor = maxSpan > 50000 ? 5000 / maxSpan : maxSpan < 0.25 ? 20 / maxSpan : 1
 
   const positions: number[] = []
   const normals: number[] = []
@@ -145,46 +274,37 @@ function parseObjGeometry(objText: string, mtlText?: string): ParsedObjMesh {
 
   const vertexKeyToIndex = new Map<string, number>()
 
-  const getOrAddVertex = (vIdx: number, nIdx: number, col: [number, number, number]): number => {
-    const key = `${vIdx}/${nIdx}/${col[0].toFixed(3)},${col[1].toFixed(3)},${col[2].toFixed(3)}`
+  const getOrAddVertex = (
+    vIdx: number,
+    vtIdx: number,
+    nIdx: number,
+    col: [number, number, number],
+    mapName: string | undefined
+  ): number => {
+    const key = `${vIdx}/${vtIdx}/${nIdx}/${mapName || ''}/${col[0].toFixed(3)},${col[1].toFixed(3)},${col[2].toFixed(3)}`
     const existing = vertexKeyToIndex.get(key)
     if (existing !== undefined) return existing
 
     const v = rawVerts[vIdx] || [0, 0, 0]
-    const spanX = Math.max(0.001, maxX - minX)
-    const spanY = Math.max(0.001, maxY - minY)
-    const spanZ = Math.max(0.001, maxZ - minZ)
-
     const dx = v[0] - centerX
-    const dy = v[1] - ((minY + maxY) * 0.5)
+    const dy = v[1] - centerY
     const dz = v[2] - centerZ
 
-    // Auto-detect vertical axis (smallest span among X, Y, Z for typical ground/building blocks)
-    // and map largest two spans to East/North so horizontal meshes never stand up as vertical fins.
     let east = dx
     let north = dy
     let up = v[2] - (Number.isFinite(minZ) ? minZ : 0)
 
     if (spanY < spanX && spanY < spanZ) {
-      // Y is vertical (Y-up)
       east = dx
       north = -dz
       up = v[1] - (Number.isFinite(minY) ? minY : 0)
     } else if (spanX < spanY && spanX < spanZ) {
-      // X is vertical
       east = dy
       north = dz
       up = v[0] - (Number.isFinite(minX) ? minX : 0)
     }
 
-    // Clamp extreme unscaled coordinates (> 2000m) into manageable local meters
-    const maxSpan = Math.max(spanX, spanY, spanZ)
-    const normFactor = maxSpan > 2000 ? 2000 / maxSpan : maxSpan < 0.5 ? 20 / maxSpan : 1
-    east *= normFactor
-    north *= normFactor
-    up *= normFactor
-
-    positions.push(east, north, up)
+    positions.push(east * normFactor, north * normFactor, up * normFactor)
 
     if (nIdx >= 0 && rawNormals[nIdx]) {
       const n = rawNormals[nIdx]
@@ -193,8 +313,18 @@ function parseObjGeometry(objText: string, mtlText?: string): ParsedObjMesh {
       normals.push(0, 0, 1)
     }
 
-    const vCol = v[3] || col
-    colors.push(vCol[0], vCol[1], vCol[2], 1.0)
+    let finalRgb: [number, number, number] = v[3] || col
+    if (!v[3] && sampler) {
+      if (vtIdx >= 0 && rawUvs[vtIdx]) {
+        const sampled = sampler.sampleRgb(mapName, rawUvs[vtIdx][0], rawUvs[vtIdx][1])
+        if (sampled) finalRgb = sampled
+      } else {
+        const fb = sampler.fallbackRgb()
+        if (fb) finalRgb = fb
+      }
+    }
+
+    colors.push(finalRgb[0], finalRgb[1], finalRgb[2], 1.0)
 
     const nextIdx = positions.length / 3 - 1
     vertexKeyToIndex.set(key, nextIdx)
@@ -208,7 +338,8 @@ function parseObjGeometry(objText: string, mtlText?: string): ParsedObjMesh {
     const tag = parts[0]
 
     if (tag === 'usemtl' && parts[1]) {
-      activeColor = matColors[parts[1]] || [0.72, 0.78, 0.86]
+      activeColor = mtlInfo.colors[parts[1]] || [0.72, 0.78, 0.86]
+      activeMap = mtlInfo.maps[parts[1]]
     } else if (tag === 'f' && parts.length >= 4) {
       const faceVerts: number[] = []
       for (let i = 1; i < parts.length; i++) {
@@ -218,6 +349,14 @@ function parseObjGeometry(objText: string, mtlText?: string): ParsedObjMesh {
         if (!Number.isFinite(vRaw) || vRaw === 0) continue
         const vIdx = vRaw > 0 ? vRaw - 1 : rawVerts.length + vRaw
 
+        let vtIdx = -1
+        if (segs.length >= 2 && segs[1]) {
+          const vtRaw = parseInt(segs[1], 10)
+          if (Number.isFinite(vtRaw) && vtRaw !== 0) {
+            vtIdx = vtRaw > 0 ? vtRaw - 1 : rawUvs.length + vtRaw
+          }
+        }
+
         let nIdx = -1
         if (segs.length >= 3 && segs[2]) {
           const nRaw = parseInt(segs[2], 10)
@@ -225,7 +364,7 @@ function parseObjGeometry(objText: string, mtlText?: string): ParsedObjMesh {
             nIdx = nRaw > 0 ? nRaw - 1 : rawNormals.length + nRaw
           }
         }
-        faceVerts.push(getOrAddVertex(vIdx, nIdx, activeColor))
+        faceVerts.push(getOrAddVertex(vIdx, vtIdx, nIdx, activeColor, activeMap))
       }
 
       for (let i = 1; i + 1 < faceVerts.length; i++) {
@@ -239,7 +378,9 @@ function parseObjGeometry(objText: string, mtlText?: string): ParsedObjMesh {
     normals,
     colors,
     indices,
-    vertexCount: rawVerts.length
+    vertexCount: rawVerts.length,
+    embedLon,
+    embedLat
   }
 }
 
@@ -273,6 +414,7 @@ export default function CesiumViewer({
   basemapEnabled,
   basemapStyle,
   performanceMode = 'balanced',
+  projection = 'EPSG:4395',
   streetView,
   onUpdateStreetView,
   selectedFeature,
@@ -290,6 +432,7 @@ export default function CesiumViewer({
   const processedBatchKeysRef = useRef<Set<string>>(new Set())
 
   const toolRef = useRef<EditorTool>(activeTool)
+  const projectionRef = useRef<ProjectionCode>(projection)
   const streetViewRef = useRef<StreetViewState>(streetView)
   const onSelectFeatureRef = useRef(onSelectFeature)
   const onSelectModelRef = useRef(onSelectModel)
@@ -300,6 +443,7 @@ export default function CesiumViewer({
   const onStatusRef = useRef(onStatus)
 
   toolRef.current = activeTool
+  projectionRef.current = projection
   streetViewRef.current = streetView
   onSelectFeatureRef.current = onSelectFeature
   onSelectModelRef.current = onSelectModel
@@ -331,8 +475,10 @@ export default function CesiumViewer({
     const vectorDs = new Cesium.CustomDataSource('gis-vectors')
     viewer.dataSources.add(vectorDs)
 
+    const initialLon = projectionRef.current === 'EPSG:4395' ? 100.329 : 101.505
+    const initialLat = projectionRef.current === 'EPSG:4395' ? 5.414 : 3.138
     viewer.camera.setView({
-      destination: Cesium.Cartesian3.fromDegrees(101.505, 3.138, 1400)
+      destination: Cesium.Cartesian3.fromDegrees(initialLon, initialLat, 1400)
     })
 
     const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas)
@@ -526,7 +672,7 @@ export default function CesiumViewer({
     ds.entities.resumeEvents()
   }, [layers, selectedFeature])
 
-  // Render real 3D mesh geometry (XYZ vertices + RGB colors) in Cesium Scene primitives
+  // Render real 3D mesh geometry (XYZ vertices + RGB texture/vertex colors) in Cesium Scene primitives
   useEffect(() => {
     const viewer = viewerRef.current
     if (!viewer || viewer.scene.isDestroyed()) return
@@ -616,7 +762,7 @@ export default function CesiumViewer({
           perVertexColorArr[v * 4] = Math.round(Math.min(1, Math.max(0, r)) * 255)
           perVertexColorArr[v * 4 + 1] = Math.round(Math.min(1, Math.max(0, g)) * 255)
           perVertexColorArr[v * 4 + 2] = Math.round(Math.min(1, Math.max(0, b)) * 255)
-          perVertexColorArr[v * 4 + 3] = 240
+          perVertexColorArr[v * 4 + 3] = 255
         }
 
         const geom = new Cesium.Geometry({
@@ -662,18 +808,19 @@ export default function CesiumViewer({
           )
         })
 
+        // Preserve true RGB vertex/texture colors; apply subtle warm tint only when selected
         const isSel = selectedModelId === model.id
+        const instanceTint = isSel
+          ? new Cesium.Color(1.0, 0.9, 0.72, 1.0)
+          : Cesium.Color.WHITE
+
         prim = new Cesium.Primitive({
           geometryInstances: new Cesium.GeometryInstance({
             id: `mesh-model:${model.id}`,
             geometry: geom,
             modelMatrix: buildModelTransformMatrix(model),
             attributes: {
-              color: Cesium.ColorGeometryInstanceAttribute.fromColor(
-                isSel
-                  ? Cesium.Color.fromCssColorString('#f59e0b').withAlpha(0.96)
-                  : Cesium.Color.WHITE
-              )
+              color: Cesium.ColorGeometryInstanceAttribute.fromColor(instanceTint)
             }
           }),
           appearance: new Cesium.PerInstanceColorAppearance({
@@ -724,6 +871,9 @@ export default function CesiumViewer({
       textureUrls[img.name] = URL.createObjectURL(img)
     })
 
+    const defaultLon = projectionRef.current === 'EPSG:4395' ? 100.329 : 101.505
+    const defaultLat = projectionRef.current === 'EPSG:4395' ? 5.414 : 3.138
+
     const loadMtlText = async (): Promise<string | undefined> => {
       if (mtlFiles.length === 0) return undefined
       const texts = await Promise.all(mtlFiles.map(m => m.text()))
@@ -732,10 +882,14 @@ export default function CesiumViewer({
 
     ;(async () => {
       const mtlText = await loadMtlText()
+      const sampler = await createTextureSampler(imageFiles)
 
       for (const objFile of objFiles) {
         const objText = await objFile.text()
-        const parsed = parseObjGeometry(objText, mtlText)
+        const parsed = parseObjGeometry(objText, mtlText, sampler)
+        const targetLon = parsed.embedLon ?? defaultLon
+        const targetLat = parsed.embedLat ?? defaultLat
+
         const model: Placed3DModel = {
           id: `model-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           name: objFile.name,
@@ -745,8 +899,8 @@ export default function CesiumViewer({
           mtlText,
           textureFiles: imageFiles,
           textureUrls,
-          lon: 101.505,
-          lat: 3.138,
+          lon: targetLon,
+          lat: targetLat,
           height: 15,
           scale: 1,
           headingDeg: 0,
@@ -777,7 +931,7 @@ export default function CesiumViewer({
           })
         }
         onStatusRef.current(
-          `Loaded ${objFile.name} at (${model.lat.toFixed(5)}, ${model.lon.toFixed(5)}, ${model.height}m) · ${parsed.vertexCount.toLocaleString()} XYZ vertices`
+          `Loaded ${objFile.name} at (${model.lat.toFixed(5)}, ${model.lon.toFixed(5)}, ${model.height}m) · ${parsed.vertexCount.toLocaleString()} XYZ vertices · ${imageFiles.length} RGB textures`
         )
       }
 
@@ -790,8 +944,8 @@ export default function CesiumViewer({
           sourceName: gFile.name,
           format: lower.endsWith('.glb') ? 'GLB' : 'GLTF',
           modelUrl,
-          lon: 101.505,
-          lat: 3.138,
+          lon: defaultLon,
+          lat: defaultLat,
           height: 15,
           scale: 1,
           headingDeg: 0,
@@ -801,7 +955,6 @@ export default function CesiumViewer({
         })
       }
 
-      // If only images are uploaded (without OBJ/GLB), add as orthomosaic overlays
       if (objFiles.length === 0 && glbGltfFiles.length === 0 && imageFiles.length > 0) {
         imageFiles.forEach(img => {
           const url = textureUrls[img.name] || URL.createObjectURL(img)
@@ -809,10 +962,10 @@ export default function CesiumViewer({
             id: `ortho-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             name: img.name,
             imageUrl: url,
-            west: 101.498,
-            south: 3.134,
-            east: 101.512,
-            north: 3.142,
+            west: defaultLon - 0.007,
+            south: defaultLat - 0.004,
+            east: defaultLon + 0.007,
+            north: defaultLat + 0.004,
             visible: true
           }
           onAddOrthoOverlayRef.current(overlay)
