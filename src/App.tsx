@@ -15,6 +15,7 @@ import type { FeatureCollection } from 'geojson'
 import { useSpatialHistory } from './useSpatialHistory'
 import { parseSpatialBuffer, transformGeometrySync, type WorkerResponse } from './spatialWorker'
 import { parseSlpkBuffer, type ParsedSlpkResult } from './slpkParser'
+import { formatCoordForProjection, kertauPinangToLonLat, type ProjectionCode } from './kertauPinangGrid'
 
 const palette = ['#e07b39', '#0079c1', '#10b981', '#8b5cf6', '#eab308', '#ec4899']
 
@@ -138,6 +139,7 @@ export default function App() {
   const [basemapEnabled, setBasemapEnabled] = useState<boolean>(true)
   const [basemapStyle, setBasemapStyle] = useState<BasemapStyle>('world-hillshade')
   const [performanceMode, setPerformanceMode] = useState<PerformanceMode>('balanced')
+  const [projection, setProjection] = useState<ProjectionCode>('EPSG:4395')
   const [streetView, setStreetView] = useState<StreetViewState>({
     enabled: false,
     lon: 101.505,
@@ -615,19 +617,36 @@ export default function App() {
   }
 
   function searchCoordinates() {
-    const parts = query.split(/[,\s]+/).map(Number)
+    const parts = query.split(/[,\s]+/).filter(Boolean).map(Number)
     if (parts.length < 2 || parts.some(n => !Number.isFinite(n))) {
-      setMessage('Enter latitude, longitude (e.g. 3.1390, 101.5050).')
+      setMessage(
+        projection === 'EPSG:4395'
+          ? 'Masukkan Easting, Northing (m) atau Lat, Lon (cth: 5.414, 100.329).'
+          : 'Enter latitude, longitude (e.g. 5.4140, 100.3290).'
+      )
       return
     }
-    const [lat, lng] = parts
+    const [a, b] = parts
+    if (projection === 'EPSG:4395' && (Math.abs(a) > 180 || Math.abs(b) > 90)) {
+      const [lng, lat] = kertauPinangToLonLat(a, b)
+      if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+        setMessage('Koordinat Kertau Pinang Grid di luar julat sah.')
+        return
+      }
+      setTarget([lat, lng])
+      setFocusTarget({ lon: lng, lat, alt: 900, seq: Date.now() })
+      setMessage(`Located E ${a.toFixed(2)}m, N ${b.toFixed(2)}m (${lat.toFixed(5)}, ${lng.toFixed(5)})`)
+      return
+    }
+
+    const [lat, lng] = [a, b]
     if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
       setMessage('Coordinates are outside valid latitude/longitude ranges.')
       return
     }
     setTarget([lat, lng])
     setFocusTarget({ lon: lng, lat, alt: 900, seq: Date.now() })
-    setMessage(`Located ${lat.toFixed(5)}, ${lng.toFixed(5)}`)
+    setMessage(`Located ${formatCoordForProjection(lat, lng, projection)}`)
   }
 
   const editTools: { id: EditorTool; label: string; icon: any }[] = [
@@ -805,6 +824,27 @@ export default function App() {
               title="Toggle 3D Fast Mode for heavy 3D layers"
             >
               {performanceMode === 'performance' ? '3D Fast' : '3D Quality'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const next: ProjectionCode = projection === 'EPSG:4395' ? 'EPSG:4326' : 'EPSG:4395'
+                setProjection(next)
+                setMessage(
+                  next === 'EPSG:4395'
+                    ? 'Projection switched to Kertau Pinang Grid (EPSG:4395)'
+                    : 'Projection switched to WGS 84 (EPSG:4326)'
+                )
+              }}
+              className={`px-2 py-1 rounded text-[11px] flex items-center gap-1 border ${
+                projection === 'EPSG:4395'
+                  ? 'bg-sky-700/80 text-white border-sky-400/60 font-semibold'
+                  : 'bg-slate-800 text-slate-300 border-slate-600 hover:bg-slate-700'
+              }`}
+              title="Toggle Kertau Pinang Grid (EPSG:4395) / WGS 84 (EPSG:4326)"
+            >
+              {projection === 'EPSG:4395' ? 'Kertau Pinang (4395)' : 'WGS 84 (4326)'}
             </button>
 
             <button
@@ -1225,7 +1265,7 @@ export default function App() {
 
           <div className="border-t border-slate-200 bg-slate-100 px-3 py-1.5 text-[10px] text-slate-500 flex justify-between">
             <span>DroneOps Pro</span>
-            <span>EPSG:4326</span>
+            <span>{projection === 'EPSG:4395' ? 'Kertau Pinang · EPSG:4395' : 'EPSG:4326'}</span>
           </div>
         </aside>
 
@@ -1301,7 +1341,7 @@ export default function App() {
                     ? 'Esri World Imagery'
                     : 'ArcGIS World Hillshade'
                   : 'Basemap OFF'}{' '}
-                <span className="text-slate-300">|</span> WGS 84
+                <span className="text-slate-300">|</span> {projection === 'EPSG:4395' ? 'Kertau Pinang Grid (EPSG:4395)' : 'WGS 84 (EPSG:4326)'}
               </div>
               {viewMode === 'split' && (
                 <div className="absolute top-2 right-2 z-[500] bg-slate-900/85 text-white text-[10px] px-2 py-0.5 rounded">
@@ -1507,7 +1547,7 @@ export default function App() {
 
             {target && (
               <div className="absolute top-3 right-3 z-[500] bg-white border border-slate-300 rounded shadow px-2.5 py-1.5 text-[10px] font-mono">
-                {target[0].toFixed(5)}, {target[1].toFixed(5)}
+                {formatCoordForProjection(target[0], target[1], projection)}
               </div>
             )}
           </div>

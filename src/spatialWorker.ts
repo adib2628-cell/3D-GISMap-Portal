@@ -1,6 +1,7 @@
 import type { FeatureCollection } from 'geojson'
 import shp from 'shpjs'
 import { parseSlpkBuffer, type ParsedSlpkResult } from './slpkParser'
+import { kertauPinangToLonLat } from './kertauPinangGrid'
 
 type JsonFeature = {
   type: 'Feature'
@@ -64,6 +65,9 @@ function toWgs84(x: number, y: number, wkid?: number): [number, number] {
     const longitude = (x / 20037508.34) * 180
     const latitude = ((Math.atan(Math.exp((y / 20037508.34) * Math.PI)) * 360) / Math.PI) - 90
     return [longitude, latitude]
+  }
+  if (wkid === 4395) {
+    return kertauPinangToLonLat(x, y)
   }
   return [x, y]
 }

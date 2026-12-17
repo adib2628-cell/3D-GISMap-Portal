@@ -89,6 +89,8 @@ export type OrthoOverlay = {
 
 export type PerformanceMode = 'balanced' | 'performance'
 
+export type ProjectionCode = 'EPSG:4326' | 'EPSG:4395'
+
 export type SlpkSummary = {
   id: string
   name: string
