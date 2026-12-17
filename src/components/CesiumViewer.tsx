@@ -136,7 +136,6 @@ function parseObjGeometry(objText: string, mtlText?: string): ParsedObjMesh {
   }
 
   const centerX = Number.isFinite(minX) && Number.isFinite(maxX) ? (minX + maxX) * 0.5 : 0
-  const centerY = Number.isFinite(minY) && Number.isFinite(maxY) ? minY : 0
   const centerZ = Number.isFinite(minZ) && Number.isFinite(maxZ) ? (minZ + maxZ) * 0.5 : 0
 
   const positions: number[] = []
