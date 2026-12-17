@@ -742,7 +742,7 @@ export default function App() {
               className="ml-1 flex items-center gap-1.5 bg-[#0079c1] hover:bg-[#00639e] disabled:opacity-50 px-2.5 py-1.5 rounded text-[11px] font-semibold"
             >
               <Upload size={13} />
-              {viewMode === '2d' ? 'Add Data' : 'Add OBJ / 3D'}
+              {viewMode === '2d' ? 'Add Data / SLPK' : 'Add OBJ / SLPK / 3D'}
             </button>
             <input
               ref={inputRef}
@@ -759,7 +759,16 @@ export default function App() {
               className="hidden"
               onChange={e => {
                 const picked = Array.from(e.target.files || [])
-                if (picked.length > 0) setAssetFiles(picked)
+                if (picked.length > 0) {
+                  const slpkFile = picked.find(f => f.name.toLowerCase().endsWith('.slpk'))
+                  const otherFiles = picked.filter(f => !f.name.toLowerCase().endsWith('.slpk'))
+                  if (slpkFile) {
+                    void handleUpload(slpkFile)
+                  }
+                  if (otherFiles.length > 0) {
+                    setAssetFiles(otherFiles)
+                  }
+                }
                 if (assetInputRef.current) assetInputRef.current.value = ''
               }}
             />
@@ -1175,7 +1184,7 @@ export default function App() {
                 onClick={() => inputRef.current?.click()}
                 className="w-full border border-dashed border-slate-300 bg-white rounded p-2.5 text-[11px] text-slate-600 hover:bg-sky-50/50 hover:border-sky-400 disabled:opacity-50 flex items-center justify-center gap-1.5"
               >
-                <FileUp size={14} /> {isBusy ? 'Importing...' : 'Import Shapefile ZIP / GeoJSON'}
+                <FileUp size={14} /> {isBusy ? 'Importing...' : 'Import Shapefile ZIP / GeoJSON / SLPK'}
               </button>
             </div>
           )}
@@ -1302,7 +1311,7 @@ export default function App() {
                   onClick={() => assetInputRef.current?.click()}
                   className="bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-700 px-2.5 py-1 rounded text-[11px] flex items-center gap-1"
                 >
-                  <Box size={12} /> OBJ / GLB / TIFF
+                  <Box size={12} /> OBJ / SLPK / GLB / TIFF
                 </button>
               )}
             </div>
