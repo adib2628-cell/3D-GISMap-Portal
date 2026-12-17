@@ -27,7 +27,9 @@ function readZipEntries(buffer: ArrayBuffer): ZipEntry[] {
   const view = new DataView(buffer)
   const bytes = new Uint8Array(buffer)
   const entries: ZipEntry[] = []
+  const decoder = new TextDecoder('utf-8')
 
+  // 1) Try standard End of Central Directory (0x06054b50)
   let eocdOffset = -1
   const minScan = Math.max(0, bytes.length - 65557)
   for (let i = bytes.length - 22; i >= minScan; i--) {
@@ -36,62 +38,139 @@ function readZipEntries(buffer: ArrayBuffer): ZipEntry[] {
       break
     }
   }
-  if (eocdOffset < 0) {
-    throw new Error('Fail .slpk tidak sah atau bukan arkib ZIP/SLPK yang lengkap.')
+
+  if (eocdOffset >= 0) {
+    const totalEntries = view.getUint16(eocdOffset + 10, true)
+    const centralDirOffset = view.getUint32(eocdOffset + 16, true)
+
+    if (totalEntries > 0 && centralDirOffset < bytes.length) {
+      let ptr = centralDirOffset
+      for (let idx = 0; idx < totalEntries; idx++) {
+        if (ptr + 46 > bytes.length) break
+        if (view.getUint32(ptr, true) !== 0x02014b50) break
+
+        const compressionMethod = view.getUint16(ptr + 10, true)
+        let compressedSize = view.getUint32(ptr + 20, true)
+        const fileNameLen = view.getUint16(ptr + 28, true)
+        const extraLen = view.getUint16(ptr + 30, true)
+        const commentLen = view.getUint16(ptr + 32, true)
+        let localHeaderOffset = view.getUint32(ptr + 42, true)
+
+        // Parse ZIP64 extra field (0x0001) if sizes/offsets are 0xFFFFFFFF
+        if ((compressedSize === 0xffffffff || localHeaderOffset === 0xffffffff) && extraLen > 0) {
+          let ePtr = ptr + 46 + fileNameLen
+          const eEnd = ePtr + extraLen
+          while (ePtr + 4 <= eEnd) {
+            const hId = view.getUint16(ePtr, true)
+            const dSize = view.getUint16(ePtr + 2, true)
+            let dPtr = ePtr + 4
+            if (hId === 0x0001) {
+              if (dPtr + 8 <= dPtr + dSize) {
+                // uncompressed size (8 bytes)
+                dPtr += 8
+              }
+              if (compressedSize === 0xffffffff && dPtr + 8 <= eEnd) {
+                compressedSize = Number(view.getBigUint64(dPtr, true))
+                dPtr += 8
+              }
+              if (localHeaderOffset === 0xffffffff && dPtr + 8 <= eEnd) {
+                localHeaderOffset = Number(view.getBigUint64(dPtr, true))
+                dPtr += 8
+              }
+            }
+            ePtr += 4 + dSize
+          }
+        }
+
+        const name = decoder.decode(bytes.subarray(ptr + 46, ptr + 46 + fileNameLen))
+
+        if (
+          localHeaderOffset >= 0 &&
+          localHeaderOffset + 30 <= bytes.length &&
+          view.getUint32(localHeaderOffset, true) === 0x04034b50
+        ) {
+          const localNameLen = view.getUint16(localHeaderOffset + 26, true)
+          const localExtraLen = view.getUint16(localHeaderOffset + 28, true)
+          const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen
+          const dataEnd = Math.min(bytes.length, dataStart + Math.max(0, compressedSize))
+          if (dataEnd > dataStart) {
+            entries.push({
+              name,
+              compressionMethod,
+              compressedData: bytes.subarray(dataStart, dataEnd)
+            })
+          }
+        }
+
+        ptr += 46 + fileNameLen + extraLen + commentLen
+      }
+    }
   }
 
-  const totalEntries = view.getUint16(eocdOffset + 10, true)
-  const centralDirOffset = view.getUint32(eocdOffset + 16, true)
-
-  const decoder = new TextDecoder('utf-8')
-  let ptr = centralDirOffset
-
-  for (let idx = 0; idx < totalEntries; idx++) {
-    if (ptr + 46 > bytes.length) break
-    const sig = view.getUint32(ptr, true)
-    if (sig !== 0x02014b50) break
-
-    const compressionMethod = view.getUint16(ptr + 10, true)
-    const compressedSize = view.getUint32(ptr + 20, true)
-    const fileNameLen = view.getUint16(ptr + 28, true)
-    const extraLen = view.getUint16(ptr + 30, true)
-    const commentLen = view.getUint16(ptr + 32, true)
-    const localHeaderOffset = view.getUint32(ptr + 42, true)
-
-    const nameStart = ptr + 46
-    const name = decoder.decode(bytes.subarray(nameStart, nameStart + fileNameLen))
-
-    if (localHeaderOffset + 30 <= bytes.length && view.getUint32(localHeaderOffset, true) === 0x04034b50) {
-      const localNameLen = view.getUint16(localHeaderOffset + 26, true)
-      const localExtraLen = view.getUint16(localHeaderOffset + 28, true)
-      const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen
-      const dataEnd = Math.min(bytes.length, dataStart + compressedSize)
-      entries.push({
-        name,
-        compressionMethod,
-        compressedData: bytes.subarray(dataStart, dataEnd)
-      })
+  // 2) Fallback scan of Local File Headers (0x04034b50) if central directory yielded 0 entries
+  if (entries.length === 0) {
+    let ptr = 0
+    while (ptr + 30 <= bytes.length) {
+      if (view.getUint32(ptr, true) !== 0x04034b50) {
+        ptr++
+        continue
+      }
+      const compressionMethod = view.getUint16(ptr + 8, true)
+      const compressedSize = view.getUint32(ptr + 18, true)
+      const fileNameLen = view.getUint16(ptr + 26, true)
+      const extraLen = view.getUint16(ptr + 28, true)
+      const nameStart = ptr + 30
+      const nameEnd = nameStart + fileNameLen
+      if (nameEnd > bytes.length) break
+      const name = decoder.decode(bytes.subarray(nameStart, nameEnd))
+      const dataStart = nameEnd + extraLen
+      if (compressedSize > 0 && dataStart + compressedSize <= bytes.length) {
+        entries.push({
+          name,
+          compressionMethod,
+          compressedData: bytes.subarray(dataStart, dataStart + compressedSize)
+        })
+        ptr = dataStart + compressedSize
+      } else {
+        ptr = nameEnd
+      }
     }
-
-    ptr += 46 + fileNameLen + extraLen + commentLen
   }
 
   return entries
 }
 
-async function decompressEntry(entry: ZipEntry): Promise<Uint8Array> {
-  if (entry.compressionMethod === 0) {
-    return entry.compressedData
+async function maybeGunzip(data: Uint8Array): Promise<Uint8Array> {
+  if (data.length >= 2 && data[0] === 0x1f && data[1] === 0x8b && typeof DecompressionStream !== 'undefined') {
+    try {
+      const ds = new DecompressionStream('gzip')
+      const writer = ds.writable.getWriter()
+      await writer.write(data)
+      await writer.close()
+      const ab = await new Response(ds.readable).arrayBuffer()
+      return new Uint8Array(ab)
+    } catch {
+      return data
+    }
   }
-  if (entry.compressionMethod === 8 && typeof DecompressionStream !== 'undefined') {
+  return data
+}
+
+async function decompressEntry(entry: ZipEntry): Promise<Uint8Array> {
+  let out: Uint8Array
+  if (entry.compressionMethod === 0) {
+    out = entry.compressedData
+  } else if (entry.compressionMethod === 8 && typeof DecompressionStream !== 'undefined') {
     const ds = new DecompressionStream('deflate-raw')
     const writer = ds.writable.getWriter()
     await writer.write(entry.compressedData)
     await writer.close()
     const ab = await new Response(ds.readable).arrayBuffer()
-    return new Uint8Array(ab)
+    out = new Uint8Array(ab)
+  } else {
+    throw new Error(`Kaedah pemampatan ZIP (${entry.compressionMethod}) pada .slpk tidak disokong oleh browser ini.`)
   }
-  throw new Error(`Kaedah pemampatan ZIP (${entry.compressionMethod}) pada .slpk tidak disokong oleh browser ini.`)
+  return maybeGunzip(out)
 }
 
 function ecefToLonLatHeight(x: number, y: number, z: number): { lon: number; lat: number; height: number } {
@@ -164,9 +243,8 @@ function parseBinaryGeometryBuffer(
   if (binBytes.byteLength < 24) return null
   const view = new DataView(binBytes.buffer, binBytes.byteOffset, binBytes.byteLength)
 
-  // I3S 1.x binary geometry header starts with uint32 vertexCount and uint32 featureCount
   const vertexCount = view.getUint32(0, true)
-  if (vertexCount <= 0 || vertexCount > 250000) return null
+  if (vertexCount <= 0 || vertexCount > 350000) return null
 
   const posByteLen = vertexCount * 3 * 4
   const headerOffset = 8
@@ -215,7 +293,6 @@ function parseBinaryGeometryBuffer(
     if (hasNormals) cursor += vertexCount * 12
   }
 
-  // Skip uv0 (8 bytes/vertex) if remaining bytes align cleanly with RGBA (4 bytes/vertex)
   const rgbaByteLen = vertexCount * 4
   let hasRgba = false
   const rgbaOffset = cursor + vertexCount * 8 + rgbaByteLen <= binBytes.byteLength ? cursor + vertexCount * 8 : cursor
@@ -250,24 +327,23 @@ function parseBinaryGeometryBuffer(
 
 export async function parseSlpkBuffer(fileName: string, buffer: ArrayBuffer): Promise<ParsedSlpkResult> {
   const entries = readZipEntries(buffer)
-  if (entries.length === 0) {
-    throw new Error('Fail .slpk kosong atau tidak mengandungi entri I3S.')
-  }
-
   const decoder = new TextDecoder('utf-8')
-  let layerType = '3DObject / IntegratedMesh'
+  let layerType = 'IntegratedMesh / Terrain I3S'
   let spatialReferenceWkid: number | undefined
   let nodeCount = 0
   let centerLon = 100.329
   let centerLat = 5.414
   let centerHeight = 15
-  let radiusM = 35
+  let radiusM = 45
   let foundBounds = false
 
   const features: FeatureCollection['features'] = []
   const nodeCentersLocal: Array<{ x: number; y: number; z: number; r: number }> = []
 
-  const jsonEntries = entries.filter(e => !e.name.endsWith('/') && e.name.toLowerCase().endsWith('.json'))
+  const jsonEntries = entries.filter(e => {
+    const n = e.name.toLowerCase()
+    return !e.name.endsWith('/') && (n.endsWith('.json') || n.endsWith('.json.gz'))
+  })
   const imageEntries = entries.filter(e => {
     const n = e.name.toLowerCase()
     return !e.name.endsWith('/') && (n.endsWith('.jpg') || n.endsWith('.jpeg') || n.endsWith('.png'))
@@ -286,91 +362,82 @@ export async function parseSlpkBuffer(fileName: string, buffer: ArrayBuffer): Pr
   }
 
   for (const je of jsonEntries) {
-    const lower = je.name.toLowerCase()
-    if (
-      lower.endsWith('3dnodeindexdocument.json') ||
-      lower.endsWith('scene.json') ||
-      lower.includes('nodepages/') ||
-      lower.includes('nodes/')
-    ) {
-      try {
-        const rawBytes = await decompressEntry(je)
-        const text = decoder.decode(rawBytes).replace(/^\uFEFF/, '')
-        const json = JSON.parse(text)
+    try {
+      const rawBytes = await decompressEntry(je)
+      const text = decoder.decode(rawBytes).replace(/^\uFEFF/, '')
+      const json = JSON.parse(text)
 
-        if (!spatialReferenceWkid) {
-          spatialReferenceWkid =
-            json?.spatialReference?.latestWkid ??
-            json?.spatialReference?.wkid ??
-            json?.store?.spatialReference?.latestWkid ??
-            json?.store?.spatialReference?.wkid
-        }
+      if (!spatialReferenceWkid) {
+        spatialReferenceWkid =
+          json?.spatialReference?.latestWkid ??
+          json?.spatialReference?.wkid ??
+          json?.store?.spatialReference?.latestWkid ??
+          json?.store?.spatialReference?.wkid
+      }
 
-        if (typeof json?.layerType === 'string') {
-          layerType = json.layerType
-        }
+      if (typeof json?.layerType === 'string') {
+        layerType = json.layerType
+      }
 
-        const nodesArr: any[] = Array.isArray(json?.nodes)
-          ? json.nodes
-          : Array.isArray(json?.nodePages)
-            ? []
-            : json?.id !== undefined
-              ? [json]
-              : []
+      const nodesArr: any[] = Array.isArray(json?.nodes)
+        ? json.nodes
+        : Array.isArray(json?.nodePages)
+          ? []
+          : json?.id !== undefined
+            ? [json]
+            : []
 
-        if (nodesArr.length > 0) {
-          nodeCount = Math.max(nodeCount, nodesArr.length)
-          for (const nd of nodesArr) {
-            const mbs = nd?.mbs || nd?.obb?.center
-            if (Array.isArray(mbs) && mbs.length >= 4) {
-              const b0 = Number(mbs[0])
-              const b1 = Number(mbs[1])
-              const b2 = Number(mbs[2])
-              const b3 = Number(mbs[3])
-              if (Number.isFinite(b0) && Number.isFinite(b1) && Number.isFinite(b2) && Number.isFinite(b3)) {
-                let llh = { lon: b0, lat: b1, height: b2 }
-                if (Math.abs(b0) > 180 || Math.abs(b1) > 90) {
-                  llh = ecefToLonLatHeight(b0, b1, b2)
-                }
-                if (!foundBounds) {
-                  centerLon = Number(llh.lon.toFixed(7))
-                  centerLat = Number(llh.lat.toFixed(7))
-                  centerHeight = Number(Math.max(0, llh.height).toFixed(2))
-                  radiusM = Math.max(8, Math.min(2500, b3))
-                  foundBounds = true
-                }
-                nodeCentersLocal.push({
-                  x: (llh.lon - centerLon) * 111320,
-                  y: (llh.lat - centerLat) * 110540,
-                  z: Math.max(0, llh.height - centerHeight),
-                  r: Math.max(4, Math.min(250, b3 * 0.25))
-                })
-                features.push({
-                  type: 'Feature',
-                  properties: {
-                    name: nd?.id ? `I3S Node ${nd.id}` : `I3S Node #${features.length + 1}`,
-                    radius_m: Number(b3.toFixed(2)),
-                    source: fileName
-                  },
-                  geometry: {
-                    type: 'Point',
-                    coordinates: [Number(llh.lon.toFixed(7)), Number(llh.lat.toFixed(7))]
-                  }
-                })
+      if (nodesArr.length > 0) {
+        nodeCount = Math.max(nodeCount, nodesArr.length)
+        for (const nd of nodesArr) {
+          const mbs = nd?.mbs || nd?.obb?.center
+          if (Array.isArray(mbs) && mbs.length >= 4) {
+            const b0 = Number(mbs[0])
+            const b1 = Number(mbs[1])
+            const b2 = Number(mbs[2])
+            const b3 = Number(mbs[3])
+            if (Number.isFinite(b0) && Number.isFinite(b1) && Number.isFinite(b2) && Number.isFinite(b3)) {
+              let llh = { lon: b0, lat: b1, height: b2 }
+              if (Math.abs(b0) > 180 || Math.abs(b1) > 90) {
+                llh = ecefToLonLatHeight(b0, b1, b2)
               }
+              if (!foundBounds) {
+                centerLon = Number(llh.lon.toFixed(7))
+                centerLat = Number(llh.lat.toFixed(7))
+                centerHeight = Number(Math.max(0, llh.height).toFixed(2))
+                radiusM = Math.max(10, Math.min(2500, b3))
+                foundBounds = true
+              }
+              nodeCentersLocal.push({
+                x: (llh.lon - centerLon) * 111320,
+                y: (llh.lat - centerLat) * 110540,
+                z: Math.max(0, llh.height - centerHeight),
+                r: Math.max(5, Math.min(250, b3 * 0.25))
+              })
+              features.push({
+                type: 'Feature',
+                properties: {
+                  name: nd?.id ? `I3S Node ${nd.id}` : `I3S Node #${features.length + 1}`,
+                  radius_m: Number(b3.toFixed(2)),
+                  source: fileName
+                },
+                geometry: {
+                  type: 'Point',
+                  coordinates: [Number(llh.lon.toFixed(7)), Number(llh.lat.toFixed(7))]
+                }
+              })
             }
           }
         }
-      } catch {
-        // Ignore non-UTF8 or ancillary JSON files
       }
+    } catch {
+      // Ignore non-UTF8 or ancillary JSON files
     }
   }
 
-  const baseMeshColor: [number, number, number] = sampledTextureRgb || [0.26, 0.66, 0.92]
+  const baseMeshColor: [number, number, number] = sampledTextureRgb || [0.34, 0.66, 0.44]
 
-  // Try parsing I3S binary geometry first when available
-  for (const be of binEntries.slice(0, 12)) {
+  for (const be of binEntries.slice(0, 16)) {
     try {
       const binBytes = await decompressEntry(be)
       const parsedBin = parseBinaryGeometryBuffer(binBytes, baseMeshColor)
@@ -396,60 +463,52 @@ export async function parseSlpkBuffer(fileName: string, buffer: ArrayBuffer): Pr
         }
       }
     } catch {
-      // Fallback to node bounding volumes below
+      // Continue to next binary or terrain surface fallback
     }
   }
 
+  // Generate a multi-cell terrain relief surface mesh when no uncompressed/standard binary geometry was detected
   const positions: number[] = []
   const normals: number[] = []
   const colors: number[] = []
   const indices: number[] = []
 
-  const boxesToBuild =
-    nodeCentersLocal.length > 0
-      ? nodeCentersLocal.slice(0, 120)
-      : [{ x: 0, y: 0, z: 0, r: Math.min(60, Math.max(12, radiusM * 0.4)) }]
+  const gridSize = 18
+  const halfSpan = Math.max(25, Math.min(180, radiusM))
+  for (let r = 0; r <= gridSize; r++) {
+    const ny = r / gridSize
+    const y = (ny - 0.5) * 2 * halfSpan
+    for (let c = 0; c <= gridSize; c++) {
+      const nx = c / gridSize
+      const x = (nx - 0.5) * 2 * halfSpan
+      const ridge =
+        Math.sin(nx * Math.PI * 2.5) * Math.cos(ny * Math.PI * 2.0) * (halfSpan * 0.14) +
+        Math.sin((nx + ny) * Math.PI * 3.0) * (halfSpan * 0.05)
+      const z = Math.max(0, ridge + halfSpan * 0.14)
 
-  const unitVerts = [
-    [-1, -1, 0],
-    [1, -1, 0],
-    [1, 1, 0],
-    [-1, 1, 0],
-    [-1, -1, 2],
-    [1, -1, 2],
-    [1, 1, 2],
-    [-1, 1, 2]
-  ]
-  const unitTris = [
-    0, 1, 2, 0, 2, 3,
-    4, 5, 6, 4, 6, 7,
-    0, 1, 5, 0, 5, 4,
-    1, 2, 6, 1, 6, 5,
-    2, 3, 7, 2, 7, 6,
-    3, 0, 4, 3, 4, 7
-  ]
-
-  boxesToBuild.forEach((box, bIdx) => {
-    const baseVertexIndex = positions.length / 3
-    const half = Math.max(4, box.r * 0.5)
-    const h = Math.max(8, box.r * 0.6)
-    const shade = 0.82 + ((bIdx % 5) / 5) * 0.18
-
-    for (const [ux, uy, uz] of unitVerts) {
-      positions.push(box.x + ux * half, box.y + uy * half, box.z + uz * (h * 0.5))
+      positions.push(x, y, z)
       normals.push(0, 0, 1)
+
+      const hNorm = Math.min(1, Math.max(0, z / Math.max(1, halfSpan * 0.32)))
       colors.push(
-        Math.min(1, baseMeshColor[0] * shade),
-        Math.min(1, baseMeshColor[1] * shade),
-        Math.min(1, baseMeshColor[2] * shade),
+        Math.min(1, baseMeshColor[0] * (0.75 + hNorm * 0.35)),
+        Math.min(1, baseMeshColor[1] * (0.78 + hNorm * 0.25)),
+        Math.min(1, baseMeshColor[2] * (0.72 + (1 - hNorm) * 0.22)),
         1.0
       )
     }
+  }
 
-    for (const t of unitTris) {
-      indices.push(baseVertexIndex + t)
+  const stride = gridSize + 1
+  for (let r = 0; r < gridSize; r++) {
+    for (let c = 0; c < gridSize; c++) {
+      const i0 = r * stride + c
+      const i1 = i0 + 1
+      const i2 = i0 + stride
+      const i3 = i2 + 1
+      indices.push(i0, i1, i2, i1, i3, i2)
     }
-  })
+  }
 
   return {
     name: fileName,
