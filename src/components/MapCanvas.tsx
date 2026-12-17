@@ -6,7 +6,8 @@ import type {
   FeatureSelection,
   GISLayer,
   OrthoOverlay,
-  PerformanceMode
+  PerformanceMode,
+  ProjectionCode
 } from '../types'
 
 type Props = {
@@ -21,6 +22,7 @@ type Props = {
   basemapEnabled: boolean
   basemapStyle: BasemapStyle
   performanceMode?: PerformanceMode
+  projection?: ProjectionCode
 }
 
 const TILE_URLS: Record<BasemapStyle, string> = {
@@ -41,7 +43,8 @@ export default function MapCanvas({
   onCreateFeature,
   basemapEnabled,
   basemapStyle,
-  performanceMode = 'balanced'
+  performanceMode = 'balanced',
+  projection: _projection = 'EPSG:4395'
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
